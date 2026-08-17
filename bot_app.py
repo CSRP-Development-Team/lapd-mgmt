@@ -6,7 +6,6 @@ import contextlib
 import os
 import json
 import logging
-import pty
 import re
 import shlex
 import signal
@@ -14,13 +13,19 @@ import sys
 import time
 from typing import Optional
 
+try:
+    import pty
+except ImportError:
+    pty = None
+
 from config import (
     TOKEN, SENTRY_DSN, LOG_FILE, afk_file, BASE_DIR,
-    IS_TESTING, BOT_OWNER_ID, is_testing_allowed,
-    load_testing_users, save_testing_users,
+    IS_TESTING, BOT_OWNER_ID, JENSYY_ID, BOT_ADMIN_IDS, is_bot_admin,
+    is_testing_allowed, load_testing_users, save_testing_users,
+    BotShutdown, is_bot_shutdown, set_bot_shutdown,
 )
-from cogs.helpers import install_components_v2_transport
 from lib.claude_runner import run_claude_prompt
+from lib.transcript_host import start_transcript_server
 
 TARGET_GUILD_ID = 965829463512330260
 
@@ -46,11 +51,14 @@ if not os.path.exists(afk_file):
 
 intents = discord.Intents.all()
 
-install_components_v2_transport()
-bot = commands.Bot(command_prefix="-", help_command=None, intents=intents)
+bot = commands.Bot(
+    command_prefix="-",
+    help_command=None,
+    intents=intents,
+    owner_ids={*BOT_ADMIN_IDS, 1381775000817766546},
+)
 console_task = None
 active_console_sessions: dict[int, "JskConsoleView"] = {}
-JSK_RESTART_ALLOWED_USER_ID = 654110914311618561
 
 TERMINAL_OUTPUT_LIMIT = 3200
 TERMINAL_EMBED_LIMIT = 1800
@@ -84,12 +92,6 @@ def _tail_text(value: str, limit: int) -> str:
     if len(value) <= limit:
         return value
     return "...\n" + value[-limit:]
-
-
-async def _can_use_jsk_restart(ctx: commands.Context) -> bool:
-    if await bot.is_owner(ctx.author):
-        return True
-    return ctx.author.id == JSK_RESTART_ALLOWED_USER_ID
 
 
 class TerminalCommandModal(discord.ui.Modal, title="Run Terminal Command"):
@@ -144,6 +146,8 @@ class JskConsoleView(discord.ui.View):
         self.closed = False
 
     async def start(self) -> None:
+        if pty is None:
+            raise RuntimeError("The interactive console requires a Unix pty and is not supported on this platform.")
         master_fd, slave_fd = pty.openpty()
         env = os.environ.copy()
         env["TERM"] = "xterm-256color"
@@ -396,6 +400,82 @@ class JskConsoleView(discord.ui.View):
         await interaction.response.defer()
         await self.close(reason="Console closed by operator.")
 
+@bot.check
+async def jensyy_shutdown_check(ctx):
+    """Hard stop for the whole bot, controlled only by `-jensyy startup`/`shutdown`."""
+    if not is_bot_shutdown():
+        return True
+    # Jensyy keeps full control while the bot is down — otherwise the switch could
+    # lock him out of the very command that turns it back on.
+    if ctx.author.id == JENSYY_ID:
+        return True
+    raise BotShutdown("The bot is shut down.")
+
+
+@bot.group(name="jensyy", invoke_without_command=True)
+async def jensyy_group(ctx):
+    if ctx.author.id != JENSYY_ID:
+        return
+    state = "shut down" if is_bot_shutdown() else "running normally"
+    await ctx.send(
+        embed=discord.Embed(
+            title="Bot Control",
+            description=(
+                f"> The bot is currently **{state}**.\n\n"
+                "> `-jensyy shutdown` — disable every command.\n"
+                "> `-jensyy startup` — bring the bot back."
+            ),
+            color=0x2B2D31,
+        )
+    )
+
+
+@jensyy_group.command(name="shutdown")
+async def jensyy_shutdown(ctx):
+    if ctx.author.id != JENSYY_ID:
+        return
+    if is_bot_shutdown():
+        await ctx.send(embed=discord.Embed(title="Already Shut Down", description="> Every command is already disabled.", color=0x2B2D31))
+        return
+    set_bot_shutdown(True, ctx.author.id)
+    logging.warning("Bot shut down by %s (%s)", ctx.author, ctx.author.id)
+    await ctx.send(
+        embed=discord.Embed(
+            title="Bot Shut Down",
+            description="> Every command is now disabled.\n> Run `-jensyy startup` to bring the bot back.",
+            color=0x2B2D31,
+        )
+    )
+
+
+@jensyy_group.command(name="startup")
+async def jensyy_startup(ctx):
+    if ctx.author.id != JENSYY_ID:
+        return
+    if not is_bot_shutdown():
+        await ctx.send(embed=discord.Embed(title="Already Running", description="> The bot is already running normally.", color=0x2B2D31))
+        return
+    set_bot_shutdown(False, ctx.author.id)
+    logging.warning("Bot started up by %s (%s)", ctx.author, ctx.author.id)
+    await ctx.send(
+        embed=discord.Embed(
+            title="Bot Started",
+            description="> Every command is enabled again.",
+            color=0x2B2D31,
+        )
+    )
+
+
+@bot.command(name="shutdown")
+async def shutdown_command(ctx):
+    """Stop the bot process. Bot administrators only."""
+    if not is_bot_admin(ctx.author):
+        return
+    await ctx.send(embed=discord.Embed(title="Shutting Down", description="> Closing the bot process.", color=0x2B2D31))
+    logging.warning("Process shutdown requested by %s (%s)", ctx.author, ctx.author.id)
+    await bot.close()
+
+
 if IS_TESTING:
     @bot.check
     async def testing_mode_check(ctx):
@@ -437,19 +517,31 @@ if IS_TESTING:
 
 COGS = [
     "cogs.moderation",
-    "cogs.erlc",
-    "cogs.sessions",
-    "cogs.training",
+    "cogs.quarantine",
     "cogs.fun",
     "cogs.music",
+    "cogs.tts",
     "cogs.utility",
-    "cogs.embed_creator",
-    "cogs.admin",
-    "cogs.hits",
     "cogs.events",
+    "cogs.serverlogs",
     "cogs.settings",
     "cogs.staffmgmt",
-    "cogs.punishments",
+    "cogs.applications",
+    "cogs.tickets",
+    "cogs.deploy",
+    "cogs.training",
+    "cogs.embeds",
+    "cogs.arrests",
+    "cogs.giveaways",
+    "cogs.economy",
+    "cogs.roles",
+    "cogs.feedback",
+    "cogs.reports",
+    "cogs.suggestions",
+    "cogs.quota",
+    "cogs.documents",
+    "cogs.activity",
+    "cogs.commandlist",
     "cogs.on_command_error",
 ]
 
@@ -647,7 +739,7 @@ def _register_jsk_restart_subcommand():
 
     if not (getattr(jsk_command, "get_command", None) and jsk_command.get_command("restart")):
         @commands.command(name="restart")
-        @commands.check(_can_use_jsk_restart)
+        @commands.is_owner()
         async def jsk_restart(ctx):
             await ctx.send("Restarting bot with PM2...")
             asyncio.create_task(_pm2_restart_bot())
@@ -704,6 +796,10 @@ async def console_command_loop():
 @bot.event
 async def setup_hook():
     await load_cogs()
+    try:
+        await start_transcript_server()
+    except Exception:
+        logging.exception("Transcript server failed to start; transcripts will have no link.")
     try:
         await bot.load_extension("jishaku")
         _register_jsk_restart_subcommand()

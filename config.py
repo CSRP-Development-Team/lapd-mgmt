@@ -1,5 +1,6 @@
 import os
 import json
+import time
 from pathlib import Path
 from dotenv import load_dotenv
 from discord.ext import commands
@@ -20,6 +21,17 @@ COOKIE_API_AUTH = os.getenv("COOKIE_API_AUTH")
 ERM_API_AUTH = os.getenv("ERM_API_AUTH")
 IS_TESTING = os.getenv("IS_TESTING", "false").lower() == "true"
 BOT_OWNER_ID = 1213915425369227334
+
+# Bot administrators bypass every permission check in the bot, whatever roles they
+# happen to hold, and can always run owner-level commands such as -shutdown.
+JENSYY_ID = 1023342592001310751
+BOT_ADMIN_IDS = frozenset({BOT_OWNER_ID, JENSYY_ID})
+
+
+def is_bot_admin(user) -> bool:
+    """True for a bot administrator, given a member/user object or a raw ID."""
+    user_id = getattr(user, "id", user)
+    return user_id in BOT_ADMIN_IDS
 
 AWS_ACCESS_KEY_ID = os.getenv("AWS_ACCESS_KEY_ID")
 AWS_SECRET_ACCESS_KEY = os.getenv("AWS_SECRET_ACCESS_KEY")
@@ -109,6 +121,7 @@ feedback_blacklists = "feedback_blacklists.txt"
 afk_file = "afk.json"
 active_hits = "hits.json"
 testing_users_file = "testing_users.json"
+SHUTDOWN_STATE_FILE = BASE_DIR / "bot_shutdown.json"
 
 API_URL = "https://api.erlc.gg/v1"
 LOG_SERVER_URL = "https://internal-logs-utilities.officialcaliforniastateroleplay.com/v1/logs"
@@ -137,19 +150,11 @@ DEV_ROLE_ID_ADMIN = 1340433106217205903
 
 # --- Permission check decorators ---
 
-def _role_check(role_ids):
-    async def predicate(ctx):
-        if not ctx.guild:
-            raise commands.NoPrivateMessage()
-        user_role_ids = {role.id for role in ctx.author.roles}
-        if user_role_ids & set(role_ids):
-            return True
-        raise commands.CheckFailure("You are not permitted to use this command")
-    return commands.check(predicate)
-
-
 def _configured_permission_check(permission_key, *, allow_roles=True, allow_users=True):
     async def predicate(ctx):
+        if is_bot_admin(ctx.author):
+            return True
+
         if not ctx.guild:
             raise commands.NoPrivateMessage()
 
@@ -172,50 +177,35 @@ def _configured_role_check(permission_key):
     return _configured_permission_check(permission_key, allow_roles=True, allow_users=True)
 
 
-def _configured_user_check(permission_key):
-    return _configured_permission_check(permission_key, allow_roles=False, allow_users=True)
-
-
 def is_moderation():
     return _configured_role_check("moderation")
-
-def is_noah_or_directive():
-    return _configured_role_check("noah_or_directive")
-
-def is_sales_authorized():
-    return _configured_role_check("sales_authorized")
 
 def is_bot_dev():
     return _configured_role_check("bot_dev")
 
-def is_training_instructor():
-    return _configured_role_check("training_instructor")
-
 def is_role_authorized():
     return _configured_role_check("role_authorized")
-
-def is_session_permitted():
-    return _configured_role_check("session_permitted")
 
 def is_support():
     return _configured_role_check("support")
 
-def is_bot_staff():
-    return _configured_role_check("bot_staff")
+def is_infract_authorized():
+    return _configured_role_check("infract_authorized")
 
-def is_authorized():
-    return _configured_user_check("authorized")
+def is_infract2_authorized():
+    return _configured_role_check("infract2_authorized")
 
-def is_authorized_user_or_role(ctx):
-    if ctx.author.id in set(get_permission_user_ids(ctx.guild.id, "support")):
-        return True
-    if ctx.author.id in set(get_permission_user_ids(ctx.guild.id, "role_authorized")):
-        return True
-    authorized_role_ids = set(get_permission_role_ids(ctx.guild.id, "role_authorized"))
-    for role in ctx.author.roles:
-        if role.id in authorized_role_ids:
-            return True
-    raise commands.CheckFailure("You don't have permission to use this command.")
+def is_promote_authorized():
+    return _configured_role_check("promote_authorized")
+
+def is_promote2_authorized():
+    return _configured_role_check("promote2_authorized")
+
+def is_deploy_authorized():
+    return _configured_role_check("deploy_authorized")
+
+def is_applications_authorized():
+    return _configured_role_check("applications")
 
 
 # --- Testing mode helpers ---
@@ -234,6 +224,31 @@ def save_testing_users(user_ids):
 def is_testing_allowed(user_id):
     if not IS_TESTING:
         return True
-    if user_id == BOT_OWNER_ID:
+    if is_bot_admin(user_id):
         return True
     return user_id in load_testing_users()
+
+
+# --- Global shutdown switch ---
+#
+# `-jensyy shutdown` stops every command in the bot. The state lives on disk so a
+# restart (or a crash, or a redeploy) cannot quietly bring the bot back up; only
+# `-jensyy startup` does that.
+
+class BotShutdown(commands.CheckFailure):
+    """Raised for every command while `-jensyy shutdown` is in effect."""
+
+
+def is_bot_shutdown() -> bool:
+    try:
+        with open(SHUTDOWN_STATE_FILE, "r") as f:
+            return bool(json.load(f).get("shutdown"))
+    except (FileNotFoundError, json.JSONDecodeError, AttributeError):
+        return False
+
+
+def set_bot_shutdown(shutdown: bool, actor_id=None):
+    payload = {"shutdown": bool(shutdown), "actor_id": actor_id, "changed_at": int(time.time())}
+    with open(SHUTDOWN_STATE_FILE, "w") as f:
+        json.dump(payload, f)
+    return payload

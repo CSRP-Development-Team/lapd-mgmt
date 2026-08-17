@@ -1,23 +1,39 @@
 import discord
 from discord.ext import commands
-from discord import app_commands
 from discord.ui import View, Modal, TextInput
 import asyncio
 import random
 import re
-import os
 import json
-import tempfile
-import pyttsx3
 import aiohttp
 from pathlib import Path
 
-from config import afk_file, ALLOWED_ROLE_ID
+from config import afk_file, is_bot_admin
 from cogs.helpers import (
-    Colors, BLANK_COLOR, CSRP_ICON, CHECK, CROSS,
-    success_embed, error_embed, info_embed, brand_footer, embed_description,
+    BLANK_COLOR, LAPD_ICON,
+    success_embed, error_embed, brand_footer,
     generalised_interaction_check_failure,
 )
+
+# `-afk` renames whoever runs it, so it is kept to the ranks who are expected to be
+# unreachable for a stretch. Matched on role names so the list survives a role being
+# recreated with a new ID.
+AFK_ROLE_NAMES = frozenset({
+    "command staff",
+    "office of the chief",
+    "office of the chief of police",
+    "department oversight",
+    "department overseer",
+    "csrp high rank",
+})
+
+
+def can_go_afk(member) -> bool:
+    if not isinstance(member, discord.Member):
+        return False
+    if is_bot_admin(member):
+        return True
+    return any(role.name.strip().lower() in AFK_ROLE_NAMES for role in member.roles)
 
 trivia_questions = [
     {"question": "What is the capital of France?", "answer": "paris"},
@@ -186,13 +202,6 @@ def get_ship_override(guild_id: int, user1_id: int, user2_id: int) -> int | None
     return int(override_score)
 
 
-def set_ship_override(guild_id: int, user1: discord.Member, user2: discord.Member, score: int) -> None:
-    data = load_ship_stats()
-    pair_stats = _get_ship_pair_entry(data, guild_id, user1, user2)
-    pair_stats["override_score"] = score
-    save_ship_stats(data)
-
-
 def get_ship_pair_stats(guild_id: int, user1_id: int, user2_id: int) -> dict:
     data = load_ship_stats()
     guild_key = str(guild_id)
@@ -244,9 +253,20 @@ class Fun(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @commands.hybrid_command(name="afk", description="Set your AFK status.")
-    @app_commands.describe(reason="The reason you're going AFK")
+    @commands.command(name="afk", help="Set your AFK status.")
+    @commands.guild_only()
     async def afk(self, ctx, *, reason: str = "AFK"):
+        if not can_go_afk(ctx.author):
+            await ctx.send(
+                embed=error_embed(
+                    "Not Permitted",
+                    "> Only **Command Staff**, the **Office of The Chief**, **Department "
+                    "Oversight** and **CSRP High Rank** can use `-afk`.",
+                ),
+                ephemeral=True,
+            )
+            return
+
         afk_data = load_afk()
         user_id = str(ctx.author.id)
 
@@ -283,7 +303,7 @@ class Fun(commands.Cog):
         brand_footer(embed)
         await ctx.send(embed=embed)
 
-    @commands.hybrid_command(name="trivia", description="Starts a mini trivia game!")
+    @commands.command(name="trivia", help="Starts a mini trivia game!")
     async def trivia(self, ctx):
         if ctx.author.bot:
             await ctx.send(embed=error_embed("Not Allowed", "Bots cannot participate in trivia games."))
@@ -322,8 +342,7 @@ class Fun(commands.Cog):
             brand_footer(embed)
             await ctx.send(embed=embed)
 
-    @commands.hybrid_command(name="1v1trivia", description="Challenge another player to a 1v1 trivia match!")
-    @app_commands.describe(player2="The player to challenge.")
+    @commands.command(name="1v1trivia", help="Challenge another player to a 1v1 trivia match!")
     async def trivia1v1(self, ctx, player2: discord.Member):
         player1 = ctx.author
         for player in [player1, player2]:
@@ -453,8 +472,7 @@ class Fun(commands.Cog):
 
         await msg.edit(view=AcceptDenyView())
 
-    @commands.hybrid_command(name="remindme", description="Set a reminder.")
-    @app_commands.describe(time="Time (e.g. 2h, 1d, 1w, 1m)", reminder_message="What to remind you about.")
+    @commands.command(name="remindme", help="Set a reminder.")
     async def remindme(self, ctx, time: str, *, reminder_message: str):
         time_units = {"h": 3600, "d": 86400, "w": 604800, "m": 2592000}
         match = re.match(r"(\d+)([hdwm])", time.lower())
@@ -474,14 +492,13 @@ class Fun(commands.Cog):
                 description=f"> {reminder_message}",
                 color=BLANK_COLOR,
             )
-            embed.set_author(name="CSRP Utilities", icon_url=CSRP_ICON)
+            embed.set_author(name="LAPD Management", icon_url=LAPD_ICON)
             brand_footer(embed)
             await ctx.author.send(embed=embed)
         except discord.Forbidden:
             await ctx.send(embed=error_embed("DM Failed", f"I was unable to DM you the reminder, {ctx.author.mention}."))
 
-    @commands.hybrid_command(name="ship", description="Ships 2 users!")
-    @app_commands.describe(user1="The first user", user2="The second user")
+    @commands.command(name="ship", help="Ships 2 users!")
     async def ship(self, ctx, user1: discord.Member = None, user2: discord.Member = None):
         if not user1 or not user2:
             await ctx.send(embed=error_embed("Invalid Users", "Please mention two valid users to ship!"))
@@ -535,26 +552,7 @@ class Fun(commands.Cog):
         brand_footer(embed)
         await ctx.send(embed=embed)
 
-    @commands.command(name="shipoverride")
-    @commands.guild_only()
-    @commands.is_owner()
-    async def shipoverride(self, ctx: commands.Context, user1: discord.Member, user2: discord.Member, percent: int):
-        if user1 == user2:
-            await ctx.send(embed=error_embed("Invalid Users", "You can't ship someone with themselves!"))
-            return
-        if percent < 0 or percent > 100:
-            await ctx.send(embed=error_embed("Invalid Percentage", "Ship override percent must be between `0` and `100`."))
-            return
-
-        set_ship_override(ctx.guild.id, user1, user2, percent)
-        await ctx.send(
-            embed=success_embed(
-                "Ship Override Set",
-                f"Forced **{user1.display_name}** and **{user2.display_name}** to ship at **{percent}%**.",
-            )
-        )
-
-    @commands.hybrid_command(name="coinflip", description="Flip a coin!")
+    @commands.command(name="coinflip", help="Flip a coin!")
     async def coinflip(self, ctx):
         result = random.choice(["Heads", "Tails"])
         embed = discord.Embed(
@@ -566,8 +564,7 @@ class Fun(commands.Cog):
         brand_footer(embed)
         await ctx.send(embed=embed)
 
-    @commands.hybrid_command(name="8ball", description="Ask the magic 8-ball a question.")
-    @app_commands.describe(question="Your question for the 8-ball")
+    @commands.command(name="8ball", help="Ask the magic 8-ball a question.")
     async def eight_ball(self, ctx, *, question: str):
         response = random.choice(EIGHT_BALL_RESPONSES)
         embed = discord.Embed(
@@ -582,8 +579,7 @@ class Fun(commands.Cog):
         brand_footer(embed)
         await ctx.send(embed=embed)
 
-    @commands.hybrid_command(name="avatar", description="View a user's avatar.")
-    @app_commands.describe(user="The user whose avatar to view")
+    @commands.command(name="avatar", help="View a user's avatar.")
     async def avatar(self, ctx, user: discord.Member = None):
         user = user or ctx.author
         embed = discord.Embed(title=f"{user.display_name}'s Avatar", color=BLANK_COLOR)
@@ -595,44 +591,7 @@ class Fun(commands.Cog):
         view.add_item(discord.ui.Button(label="Open in Browser", url=user.display_avatar.url))
         await ctx.send(embed=embed, view=view)
 
-    @commands.hybrid_command(name="who_is_cool", description="Who is cool?")
-    async def who_is_cool(self, ctx):
-        role = discord.utils.get(ctx.author.roles, id=ALLOWED_ROLE_ID)
-        if role:
-            await ctx.send(embed=info_embed("Who Is Cool?", "<@614895781832556585> is cool!"))
-        else:
-            await ctx.send(embed=error_embed("Missing Role", "You don't have the required role to use this command."))
-
-    @commands.hybrid_command(name="vctts", description="Speak a message in a voice channel using text-to-speech.")
-    @app_commands.describe(message="The message to speak.")
-    async def vctts(self, ctx: commands.Context, *, message: str):
-        if ctx.author.voice is None:
-            await ctx.reply(embed=error_embed("Not in Voice Channel", "You need to be in a voice channel to use this command."), ephemeral=True)
-            return
-
-        voice_channel = ctx.author.voice.channel
-        vc = await voice_channel.connect()
-
-        tts_engine = pyttsx3.init()
-        tts_engine.setProperty('rate', 150)
-        tts_engine.setProperty('volume', 1.0)
-
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as temp_audio:
-            temp_audio_path = temp_audio.name
-            tts_engine.save_to_file(message, temp_audio_path)
-            tts_engine.runAndWait()
-
-        audio_source = discord.FFmpegPCMAudio(temp_audio_path)
-        vc.play(audio_source, after=lambda e: print(f"Finished playing: {e}"))
-
-        while vc.is_playing():
-            await asyncio.sleep(1)
-
-        await vc.disconnect()
-        os.remove(temp_audio_path)
-        await ctx.reply(embed=success_embed("Message Spoken", "Message spoken successfully."))
-
-    @commands.hybrid_command(name="dog", description="Gets a random dog image.")
+    @commands.command(name="dog", help="Gets a random dog image.")
     async def dog(self, ctx):
         async with aiohttp.ClientSession() as session:
             async with session.get(DOG_API_URL) as response:
@@ -646,7 +605,7 @@ class Fun(commands.Cog):
                 else:
                     await ctx.send(embed=error_embed("Fetch Failed", "Couldn't fetch a dog image, try again later!"))
 
-    @commands.hybrid_command(name="cat", description="Gets a random cat image.")
+    @commands.command(name="cat", help="Gets a random cat image.")
     async def cat(self, ctx):
         async with aiohttp.ClientSession() as session:
             async with session.get(CAT_API_URL) as response:

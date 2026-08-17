@@ -5,18 +5,27 @@ from discord.ext import commands
 from discord import app_commands
 import re
 import time
-import random
 from datetime import timedelta
 
 from config import (
-    INFRACTION_CHANNEL, is_moderation, is_role_authorized, is_bot_dev, BOT_OWNER_ID,
+    is_moderation, is_role_authorized, is_infract_authorized, is_bot_dev, BOT_OWNER_ID,
 )
 from cogs.helpers import (
-    Colors, BLANK_COLOR, CSRP_ICON, CSRP_BANNER, CHECK, CROSS, PENDING,
+    BLANK_COLOR, LAPD_ICON,
     success_embed, error_embed, info_embed, warning_embed, brand_footer, embed_description,
-    ConfirmView, PaginatorView, generalised_interaction_check_failure, user_tag,
+    ConfirmView, PaginatorView, user_tag,
 )
-from cogs.settings import get_permission_role_ids
+from cogs.settings import get_permission_role_ids, get_guild_settings
+from lib.infractions import (
+    can_overrule,
+    copy_id_view,
+    decision_color,
+    get_infraction,
+    issue_infraction,
+    overrule_appeal,
+    register_dynamic_items,
+    unregister_dynamic_items,
+)
 from modlog_store import (
     clear_all_modlogs as clear_all_modlogs_db,
     clear_user_modlogs as clear_user_modlogs_db,
@@ -26,7 +35,6 @@ from modlog_store import (
 )
 
 
-INFRACTION_THUMBNAIL_URL = "https://media.discordapp.net/attachments/1155943381013368853/1170036267141054494/cachedImage.png?"
 USER_ID_PATTERN = re.compile(r"^(?:<@!?)?(\d{15,20})>?$")
 IMPORT_CASE_PATTERN = re.compile(r"case\s*#?\s*(\d+)", re.IGNORECASE)
 IMPORT_USER_ID_PATTERN = re.compile(r"`?(\d{15,20})`?")
@@ -172,7 +180,7 @@ def _build_moderation_sync_embed(
         color=color,
         timestamp=discord.utils.utcnow(),
     )
-    embed.set_author(name=guild.name, icon_url=guild.icon.url if guild.icon else CSRP_ICON)
+    embed.set_author(name=guild.name, icon_url=guild.icon.url if guild.icon else LAPD_ICON)
     brand_footer(embed)
     return embed
 
@@ -185,30 +193,46 @@ def extract_ignore_restrictions_flag(text: str):
     return cleaned_text, bypass_requested
 
 
-def build_infraction_embed(user: discord.abc.User, action: str, reason: str, signed_by: discord.Member) -> discord.Embed:
-    infraction_embed = discord.Embed(
-        color=discord.Color.blue(),
-        title="__CSRP Infraction__",
-        description=(
-            f"**━━━━━━━━━━━━━━━━━━━━━**\n\n"
-            f"**User:** {user.mention}\n\n"
-            f"**━━━━━━━━━━━━━━━━━━━━━**\n\n"
-            f"**Action:** {action}\n\n"
-            f"**━━━━━━━━━━━━━━━━━━━━━**\n \n"
-            f"**Reason:** {reason}\n\n"
-            f"**━━━━━━━━━━━━━━━━━━━━━**"
-        ),
+async def resolve_infraction_target(bot, guild: discord.Guild, value: str) -> discord.abc.User:
+    raw_value = str(value or "").strip()
+    match = USER_ID_PATTERN.fullmatch(raw_value)
+    if match:
+        user_id = int(match.group(1))
+        member = guild.get_member(user_id)
+        if member is not None:
+            return member
+        try:
+            return await bot.fetch_user(user_id)
+        except discord.NotFound as exc:
+            raise commands.BadArgument(f"No Discord user found with ID `{user_id}`.") from exc
+        except discord.HTTPException as exc:
+            raise commands.BadArgument(f"Failed to fetch Discord user with ID `{user_id}`.") from exc
+
+    member = guild.get_member_named(raw_value)
+    if member is not None:
+        return member
+
+    lowered = raw_value.lower().lstrip("@")
+    for member in guild.members:
+        if member.name.lower() == lowered or member.display_name.lower() == lowered:
+            return member
+
+    raise commands.BadArgument(
+        f"Could not find a server member or Discord user matching `{raw_value}`. Use a user ID or mention."
     )
-    infraction_embed.set_footer(text=f"Signed By: {signed_by}", icon_url=signed_by.display_avatar.url)
-    infraction_embed.set_thumbnail(url=INFRACTION_THUMBNAIL_URL)
-    return infraction_embed
 
 
 class Moderation(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        self.infractions = {}
         self._moderation_sync_jobs: dict[int, asyncio.Lock] = {}
+
+    async def cog_load(self):
+        # Appeal buttons outlive the process that sent them.
+        register_dynamic_items(self.bot)
+
+    async def cog_unload(self):
+        unregister_dynamic_items(self.bot)
 
     def _get_moderation_sync_lock(self, guild_id: int) -> asyncio.Lock:
         lock = self._moderation_sync_jobs.get(guild_id)
@@ -235,41 +259,15 @@ class Moderation(commands.Cog):
         return cleaned_text, bypass_requested
 
     async def _resolve_infraction_target(self, guild: discord.Guild, value: str) -> discord.abc.User:
-        raw_value = str(value or "").strip()
-        match = USER_ID_PATTERN.fullmatch(raw_value)
-        if match:
-            user_id = int(match.group(1))
-            member = guild.get_member(user_id)
-            if member is not None:
-                return member
-            try:
-                return await self.bot.fetch_user(user_id)
-            except discord.NotFound as exc:
-                raise commands.BadArgument(f"No Discord user found with ID `{user_id}`.") from exc
-            except discord.HTTPException as exc:
-                raise commands.BadArgument(f"Failed to fetch Discord user with ID `{user_id}`.") from exc
+        return await resolve_infraction_target(self.bot, guild, value)
 
-        member = guild.get_member_named(raw_value)
-        if member is not None:
-            return member
-
-        lowered = raw_value.lower().lstrip("@")
-        for member in guild.members:
-            if member.name.lower() == lowered or member.display_name.lower() == lowered:
-                return member
-
-        raise commands.BadArgument(
-            f"Could not find a server member or Discord user matching `{raw_value}`. Use a user ID or mention."
-        )
-
-    @commands.hybrid_command(name="clear_modlogs", description="Clear modlogs for a specific user.")
+    @commands.command(name="clear_modlogs", help="Clear modlogs for a specific user.")
     @is_moderation()
-    @app_commands.describe(user="The user whose modlogs you want to clear")
     async def clear_modlogs(self, ctx, user: discord.Member):
         clear_user_modlogs(user.id)
         await ctx.send(embed=success_embed("Modlogs Cleared", f"Modlogs for **{user.name}** have been cleared."))
 
-    @commands.hybrid_command(name="clear_all_modlogs", description="Clear all modlogs in the system.")
+    @commands.command(name="clear_all_modlogs", help="Clear all modlogs in the system.")
     @is_bot_dev()
     async def clear_all_modlogs(self, ctx):
         view = ConfirmView(ctx.author, timeout=15)
@@ -535,7 +533,7 @@ class Moderation(commands.Cog):
 
         try:
             dm = await user.create_dm()
-            await dm.send(f"**Case #{case}** — You have been kicked from California State Roleplay for: {reason}.")
+            await dm.send(f"**Case #{case}** — You have been kicked from the Los Angeles Police Department for: {reason}.")
         except discord.Forbidden:
             pass
 
@@ -604,7 +602,7 @@ class Moderation(commands.Cog):
                 member_to_ban = None
 
         case = get_next_case()
-        ban_message = f"**Case #{case}** — You have been banned from California State Roleplay for: {reason}."
+        ban_message = f"**Case #{case}** — You have been banned from the Los Angeles Police Department for: {reason}."
 
         dm_failed = False
         if member_to_ban:
@@ -638,97 +636,6 @@ class Moderation(commands.Cog):
         banned_user_tag = user_tag(member_to_ban, fallback_name="unknown-user") if member_to_ban else f"`@unknown-user | {user_id}`"
         embed = discord.Embed(
             title="User Banned",
-            description=embed_description(
-                (
-                    f"> **Staff Member:** {user_tag(ctx.author)}\n"
-                    f"> **User:** {banned_user_tag}\n"
-                    f"> **Case:** `#{case}`"
-                ),
-                other_info,
-            ),
-            color=BLANK_COLOR,
-        )
-        embed.set_author(name=ctx.guild.name, icon_url=ctx.guild.icon.url if ctx.guild.icon else "")
-        if member_to_ban and hasattr(member_to_ban, 'display_avatar'):
-            embed.set_thumbnail(url=member_to_ban.display_avatar.url)
-        brand_footer(embed)
-        await ctx.send(embed=embed)
-
-    @commands.hybrid_command(name="softban", description="Softbans a user (bans and immediately unbans to delete messages).")
-    @is_role_authorized()
-    @app_commands.describe(user="The user to softban", reason="The reason for softbanning the user")
-    async def softban(self, ctx, user, *, reason: str):
-        reason, ignore_restrictions = await self._resolve_restriction_bypass(ctx, reason)
-        if reason is None:
-            return
-        if not reason:
-            await ctx.send(embed=error_embed("Missing Reason", "Please provide a reason for the softban."))
-            return
-
-        user_id = None
-
-        if isinstance(user, discord.Member):
-            if not ignore_restrictions and self._is_protected_moderator(user):
-                await ctx.send(embed=error_embed("Cannot Softban User", "I cannot softban other moderators or administrators."))
-                return
-            member_to_ban = user
-            user_id = user.id
-        else:
-            try:
-                cleaned = str(user).strip("<@!>")
-                user_id = int(cleaned)
-            except ValueError:
-                await ctx.send(embed=error_embed("Invalid User ID", "The provided user ID is not valid."))
-                return
-
-            try:
-                member_to_ban = await ctx.guild.fetch_member(user_id)
-                if not ignore_restrictions and self._is_protected_moderator(member_to_ban):
-                    await ctx.send(embed=error_embed("Cannot Softban User", "I cannot softban other moderators or administrators."))
-                    return
-            except discord.NotFound:
-                member_to_ban = None
-
-        case = get_next_case()
-        softban_message = f"**Case #{case}** — You have been softbanned from California State Roleplay for: {reason}."
-
-        dm_failed = False
-        if member_to_ban:
-            try:
-                dm = await member_to_ban.create_dm()
-                await dm.send(softban_message)
-            except (discord.Forbidden, discord.HTTPException):
-                dm_failed = True
-            await member_to_ban.ban(reason=f"Softban: {reason}", delete_message_days=7)
-        else:
-            try:
-                await ctx.guild.ban(discord.Object(id=user_id), reason=f"Softban: {reason}", delete_message_days=7)
-            except discord.Forbidden:
-                await ctx.send(embed=error_embed("Missing Permissions", "I don't have permission to ban this user."))
-                return
-
-        try:
-            await ctx.guild.unban(discord.Object(id=user_id), reason=f"Softban unban: {reason}")
-        except discord.HTTPException:
-            pass
-
-        save_modlog(user_id, "Softban", reason, ctx.author.id, case)
-
-        if ctx.message:
-            try:
-                await ctx.message.delete()
-            except (discord.NotFound, discord.Forbidden):
-                pass
-
-        other_info = (
-            f"> **Reason:** {reason}\n"
-            f"> **Date:** <t:{int(time.time())}:f>"
-        )
-        if dm_failed:
-            other_info += "\n> **Note:** Could not DM the user"
-        banned_user_tag = user_tag(member_to_ban, fallback_name="unknown-user") if member_to_ban else f"`@unknown-user | {user_id}`"
-        embed = discord.Embed(
-            title="User Softbanned",
             description=embed_description(
                 (
                     f"> **Staff Member:** {user_tag(ctx.author)}\n"
@@ -899,7 +806,7 @@ class Moderation(commands.Cog):
             dm_embed = discord.Embed(
                 title="Warning Received",
                 description=embed_description(
-                    "You have received a warning in **California State Roleplay**.",
+                    "You have received a warning in **the Los Angeles Police Department**.",
                     (
                         f"> **Case:** `#{case}`\n"
                         f"> **Reason:** {reason}"
@@ -907,7 +814,7 @@ class Moderation(commands.Cog):
                 ),
                 color=BLANK_COLOR,
             )
-            dm_embed.set_author(name="California State Roleplay", icon_url=CSRP_ICON)
+            dm_embed.set_author(name="Los Angeles Police Department", icon_url=LAPD_ICON)
             brand_footer(dm_embed)
             await user.send(embed=dm_embed)
         except discord.Forbidden:
@@ -940,10 +847,12 @@ class Moderation(commands.Cog):
         await ctx.send(embed=embed)
 
     @commands.hybrid_command(name="infract", description="Infracts a user.")
-    @is_role_authorized()
+    @is_infract_authorized()
     @app_commands.describe(member="The user to infract. Supports a member, user ID, or mention.")
     async def infract(self, ctx, member: str, punishment: str, *, reason: str):
-        infract_channel = self.bot.get_channel(INFRACTION_CHANNEL)
+        settings = get_guild_settings(ctx.guild.id)
+        channel_id = settings.get("infraction_channel")
+        infract_channel = self.bot.get_channel(channel_id) if channel_id else None
         if infract_channel is None:
             await ctx.send(embed=error_embed("Channel Not Found", "The infraction channel could not be found."))
             return
@@ -954,20 +863,15 @@ class Moderation(commands.Cog):
             await ctx.send(embed=error_embed("User Not Found", str(exc)))
             return
 
-        ref_id = random.randint(100000, 999999)
-
-        self.infractions[ref_id] = {
-            "user": target,
-            "action": punishment,
-            "reason": reason,
-            "infracted_by": ctx.author,
-            "appeal": None,
-            "reviewer": None,
-            "status": None,
-        }
-
-        infraction_embed = build_infraction_embed(target, punishment, reason, ctx.author)
-        await infract_channel.send(f"<@{target.id}>", embed=infraction_embed, legacy_embeds=True)
+        record, delivered = await issue_infraction(
+            self.bot,
+            guild=ctx.guild,
+            channel=infract_channel,
+            target=target,
+            punishment=punishment,
+            reason=reason,
+            issuer=ctx.author,
+        )
 
         if ctx.message:
             try:
@@ -975,141 +879,151 @@ class Moderation(commands.Cog):
             except (discord.NotFound, discord.Forbidden):
                 pass
 
-        dm_embed = discord.Embed(
-            title="Infraction Notice",
-            description=embed_description(
-                "You have been infracted in **California State Roleplay**.",
-                (
-                    f"> **Punishment:** {punishment}\n"
-                    f"> **Reason:** {reason}\n"
-                    f"> **Reference ID:** `{ref_id}`"
+        if delivered:
+            await ctx.send(
+                embed=success_embed(
+                    "User Infracted",
+                    f"The user has been successfully infracted. Infraction ID: `{record['ref_id']}`.",
                 ),
-            ),
-            color=BLANK_COLOR,
-        )
-        dm_embed.set_author(name="California State Roleplay", icon_url=CSRP_ICON)
-        dm_embed.set_thumbnail(url=CSRP_ICON)
-        brand_footer(dm_embed)
-
-        if isinstance(target, discord.Member):
-            try:
-                await target.send(embed=dm_embed)
-                await ctx.send(embed=success_embed("User Infracted", "The user has been successfully infracted."), delete_after=5)
-            except discord.Forbidden:
-                await ctx.send(
-                    embed=warning_embed("DM Failed", "Unable to DM the user. The infraction embed has still been posted."),
-                    ephemeral=True,
-                )
+                delete_after=10,
+            )
             return
 
         await ctx.send(
-            embed=success_embed("User Infracted", "The user has been infracted. No DM was sent because they are not in the server."),
-            delete_after=5,
+            embed=warning_embed(
+                "DM Failed",
+                f"Infraction `{record['ref_id']}` has been posted, but the user could not be DM'd, "
+                "so they have no appeal button.",
+            ),
+            ephemeral=True,
         )
 
-    @commands.hybrid_command(name="lookup", description="Look up an infraction by Ref ID.")
+    @commands.command(
+        name="overrule",
+        help="Overrule an appeal decision: -overrule <infraction id> <accepted|denied> <reason>",
+    )
+    @commands.guild_only()
+    async def overrule(self, ctx: commands.Context, ref_id: int, decision: str, *, reason: str):
+        if not can_overrule(ctx.author):
+            await ctx.send(
+                embed=error_embed(
+                    "Not Permitted",
+                    "> Only **Commander** and the **Office of The Chief** can overrule a decision.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        wanted = decision.strip().lower().rstrip(".")
+        if wanted in {"accept", "accepted", "approve", "approved", "grant", "granted"}:
+            status = "Accepted"
+        elif wanted in {"deny", "denied", "reject", "rejected", "decline", "declined"}:
+            status = "Denied"
+        else:
+            await ctx.send(
+                embed=error_embed(
+                    "Invalid Decision",
+                    "> The decision has to be either `accepted` or `denied`.",
+                )
+            )
+            return
+
+        record = get_infraction(ref_id)
+        if record is None:
+            await ctx.send(embed=error_embed("Infraction Not Found", f"No infraction found with ID `{ref_id}`."))
+            return
+        # An infraction does not have to have been appealed to be overruled: command can
+        # revoke one outright, and the member is told about it either way.
+        if record.get("status") == status:
+            await ctx.send(
+                embed=error_embed(
+                    "Already That Decision",
+                    f"> The appeal for infraction `{ref_id}` is already **{status}**.",
+                )
+            )
+            return
+
+        record, previous, delivered = await overrule_appeal(
+            self.bot, ref_id=ref_id, status=status, reason=reason, actor=ctx.author
+        )
+
+        await ctx.send(
+            embed=success_embed(
+                "Appeal Overruled",
+                embed_description(
+                    (
+                        f"> **Infraction ID:** `{ref_id}`\n"
+                        f"> **Member:** <@{record['user_id']}>\n"
+                        f"> **Previous Decision:** {previous or 'Undecided'}\n"
+                        f"> **New Decision:** {status}\n"
+                        f"> **Reason:** {reason}\n"
+                        f"> **Overruled By:** {ctx.author.mention}"
+                    ),
+                    "" if delivered else "> The member's DMs are closed, so they were not notified.",
+                ),
+            ),
+            view=copy_id_view(ref_id),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    @commands.hybrid_command(name="lookup", description="Look up an infraction by its ID.")
     @is_role_authorized()
     async def lookup(self, ctx, ref_id: int):
-        infraction = self.infractions.get(ref_id)
+        infraction = get_infraction(ref_id)
         if not infraction:
-            await ctx.send(embed=error_embed("Infraction Not Found", f"No infraction found with Ref ID `{ref_id}`."))
+            await ctx.send(embed=error_embed("Infraction Not Found", f"No infraction found with ID `{ref_id}`."))
             return
 
         description_parts = [
             (
-                f"> **User:** {infraction['user'].mention}\n"
+                f"> **User:** <@{infraction['user_id']}>\n"
                 f"> **Action:** {infraction['action']}\n"
-                f"> **Infracted By:** {infraction['infracted_by'].mention}\n"
-                f"> **Reason:** {infraction['reason']}"
+                f"> **Infracted By:** <@{infraction['issuer_id']}>\n"
+                f"> **Reason:** {infraction['reason']}\n"
+                f"> **Issued:** <t:{int(infraction.get('created_at') or 0)}:f>"
             )
         ]
-        if infraction["appeal"]:
+        appeal = infraction.get("appeal")
+        if appeal:
             description_parts.append(
                 (
-                    f"> **Appeal Reason:** {infraction['appeal'].get('reason')}\n"
-                    f"> **Proof:** {infraction['appeal'].get('proof', 'No proof provided')}"
+                    f"> **Appeal Reason:** {appeal.get('reason')}\n"
+                    f"> **Evidence:** {appeal.get('evidence') or 'No evidence provided'}\n"
+                    f"> **Filed:** <t:{int(appeal.get('at') or 0)}:R>"
                 )
             )
-            if infraction["status"]:
-                description_parts.append(
-                    (
-                        f"> **Status:** {infraction['status']}\n"
-                        f"> **Reviewed By:** {infraction['reviewer'].mention}"
-                    )
-                )
+            if infraction.get("status"):
+                decided = [
+                    f"> **Status:** {infraction['status']}",
+                    f"> **Reviewed By:** <@{infraction['reviewer_id']}>",
+                ]
+                if infraction.get("decision_reason"):
+                    decided.append(f"> **Decision Reason:** {infraction['decision_reason']}")
+                description_parts.append("\n".join(decided))
+            else:
+                description_parts.append("> **Status:** Awaiting a decision")
         else:
             description_parts.append("> No appeal has been submitted")
+
+        if infraction.get("message_url"):
+            description_parts.append(f"> [Jump to the infraction]({infraction['message_url']})")
+
         embed = discord.Embed(
-            title=f"Infraction — Ref ID: {ref_id}",
+            title=f"Infraction — ID: {ref_id}",
             description=embed_description(*description_parts),
-            color=BLANK_COLOR,
+            color=decision_color(infraction.get("status")),
         )
         embed.set_author(name=ctx.guild.name, icon_url=ctx.guild.icon.url if ctx.guild.icon else "")
-        if hasattr(infraction["user"], 'display_avatar'):
-            embed.set_thumbnail(url=infraction["user"].display_avatar.url)
-
+        member = ctx.guild.get_member(int(infraction["user_id"]))
+        if member is not None:
+            embed.set_thumbnail(url=member.display_avatar.url)
         brand_footer(embed)
 
-        view = discord.ui.View()
-        if infraction["appeal"] and infraction["status"] is None:
-            accept_button = discord.ui.Button(label="Accept", style=discord.ButtonStyle.green)
-            deny_button = discord.ui.Button(label="Deny", style=discord.ButtonStyle.danger)
-
-            async def accept_callback(interaction):
-                infraction["status"] = "Accepted"
-                infraction["reviewer"] = interaction.user
-                accepted_embed = discord.Embed(
-                    title="Appeal Accepted",
-                    description=embed_description(
-                        f"Congratulations, {infraction['user'].mention}! Your infraction appeal has been accepted.",
-                        f"> **Reference ID:** `{ref_id}`",
-                    ),
-                    color=BLANK_COLOR,
-                )
-                accepted_embed.set_author(name="California State Roleplay", icon_url=CSRP_ICON)
-                brand_footer(accepted_embed)
-                try:
-                    await infraction["user"].send(embed=accepted_embed)
-                except discord.Forbidden:
-                    pass
-                embed.description = embed_description(
-                    embed.description or "",
-                    (
-                        f"> **Status:** Accepted\n"
-                        f"> **Reviewed By:** {interaction.user.mention}"
-                    ),
-                )
-                await interaction.response.edit_message(embed=embed, view=None)
-
-            async def deny_callback(interaction):
-                infraction["status"] = "Denied"
-                infraction["reviewer"] = interaction.user
-                denied_embed = discord.Embed(
-                    title="Appeal Denied",
-                    description=f"Your infraction appeal has been denied. Please open a ticket with ref id `{ref_id}`.",
-                    color=BLANK_COLOR,
-                )
-                denied_embed.set_author(name="California State Roleplay", icon_url=CSRP_ICON)
-                brand_footer(denied_embed)
-                try:
-                    await infraction["user"].send(embed=denied_embed)
-                except discord.Forbidden:
-                    pass
-                embed.description = embed_description(
-                    embed.description or "",
-                    (
-                        f"> **Status:** Denied\n"
-                        f"> **Reviewed By:** {interaction.user.mention}"
-                    ),
-                )
-                await interaction.response.edit_message(embed=embed, view=None)
-
-            accept_button.callback = accept_callback
-            deny_button.callback = deny_callback
-            view.add_item(accept_button)
-            view.add_item(deny_button)
-
-        await ctx.send(embed=embed, view=view)
+        await ctx.send(
+            embed=embed,
+            view=copy_id_view(ref_id),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
 
 async def setup(bot):

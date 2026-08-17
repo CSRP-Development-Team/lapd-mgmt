@@ -1,4 +1,4 @@
-name: Deploy CSRP Utilities
+name: Deploy LAPD Management
 
 on:
   push:

@@ -1,42 +1,24 @@
 import discord
 from discord.ext import commands
 from discord import app_commands
-import asyncio
 import json
-import re
 import time
-from pathlib import Path
 from typing import Optional
 
-from config import INFRACTION_CHANNEL, feedback_blacklists, is_bot_dev
+from config import is_infract2_authorized, is_promote_authorized, is_promote2_authorized
 from cogs.helpers import (
-    BLANK_COLOR, CSRP_ICON,
-    brand_footer, success_embed, error_embed, warning_embed, embed_description, ConfirmView, user_tag,
+    BLANK_COLOR, LAPD_ICON,
+    brand_footer, success_embed, error_embed, warning_embed, embed_description, user_tag,
 )
-from cogs.moderation import build_infraction_embed
-from cogs.settings import get_guild_settings, has_setting_permission, RANK_ORDER, member_has_rank_or_higher
+from cogs.moderation import resolve_infraction_target
+from lib.infractions import (
+    build_infraction_embed, copy_id_view, issue_infraction, new_ref_id, save_infraction,
+)
+from cogs.settings import get_guild_settings, has_setting_permission, RANK_ORDER
 
 RETIREMENTS_FILE = "retirements.json"
-STAFF_FEEDBACK_STATS_FILE = Path(__file__).resolve().parent.parent / "staff_feedback_stats.json"
-BASE_ROLE_BY_RANK = {
-    "Senior Management": 1131166127964291172,
-    "Management": 1131166127964291172,
-    "Internal Affairs Supervisor": 1137119576514105404,
-    "Internal Affairs": 1137119576514105404,
-    "Senior Admin": 968848542347173908,
-    "Trial Internal Affairs": 1137119576514105404,
-    "Admin": 968848542347173908,
-    "Junior Admin": 968848542347173908,
-    "Senior Moderator": 968851098221813770,
-    "Moderator": 968851098221813770,
-}
-EXTRA_ROLE_IDS_BY_RANK = {
-    "Senior Management": [1157648329619021844],
-    "Management": [1157648329619021844],
-    "Internal Affairs Supervisor": [1137117556348567614],
-    "Internal Affairs": [1137117556348567614],
-    "Trial Internal Affairs": [1137117556348567614],
-}
+BASE_ROLE_BY_RANK = {}
+EXTRA_ROLE_IDS_BY_RANK = {}
 
 MANAGE_MINIMUM_RANK = {}
 
@@ -44,11 +26,8 @@ DEMOTION_MAP = {}
 for i in range(len(RANK_ORDER) - 1):
     DEMOTION_MAP[RANK_ORDER[i]] = RANK_ORDER[i + 1]
 
-RATING_PATTERNS = (
-    re.compile(r"\b(?:rating|score)\s*[:=-]?\s*`?(10|[1-9])(?:\s*/\s*10)?`?\b", re.IGNORECASE),
-    re.compile(r"\b(10|[1-9])\s*/\s*10\b"),
-)
-MENTION_PATTERN = re.compile(r"<@!?(\d+)>")
+RANK_CHOICES = [app_commands.Choice(name=rank, value=rank) for rank in RANK_ORDER]
+OLD_RANK_CHOICES = RANK_CHOICES + [app_commands.Choice(name="N/A", value="N/A")]
 
 
 def load_retirements() -> dict:
@@ -62,36 +41,6 @@ def load_retirements() -> dict:
 def save_retirements(data: dict):
     with open(RETIREMENTS_FILE, "w") as f:
         json.dump(data, f, indent=4)
-
-
-def load_staff_feedback_stats() -> dict:
-    try:
-        with open(STAFF_FEEDBACK_STATS_FILE, "r") as f:
-            return json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
-
-
-def save_staff_feedback_stats(data: dict):
-    with open(STAFF_FEEDBACK_STATS_FILE, "w") as f:
-        json.dump(data, f, indent=4)
-
-
-def load_feedback_blacklist() -> set[int]:
-    try:
-        with open(feedback_blacklists, "r") as f:
-            return {
-                int(match.group(1))
-                for line in f
-                if (match := re.search(r"\{userid:\s*(\d+)\}", line.strip()))
-            }
-    except FileNotFoundError:
-        return set()
-
-
-def append_feedback_blacklist_user(user_id: int):
-    with open(feedback_blacklists, "a") as f:
-        f.write(f"{{userid: {user_id}}}\n")
 
 
 def save_retirement(guild_id: int, user_id: int, entry: dict):
@@ -121,257 +70,6 @@ def remove_retirement(guild_id: int, user_id: int) -> bool:
     return False
 
 
-def _extract_rating(text: str) -> Optional[int]:
-    for pattern in RATING_PATTERNS:
-        match = pattern.search(text or "")
-        if match:
-            return int(match.group(1))
-    return None
-
-
-def _build_feedback_message_text(message: discord.Message) -> str:
-    parts = [message.content or ""]
-    for embed in message.embeds:
-        parts.extend([
-            embed.title or "",
-            embed.description or "",
-            getattr(embed.author, "name", ""),
-            getattr(embed.footer, "text", ""),
-        ])
-        parts.extend(field.name for field in embed.fields)
-        parts.extend(field.value for field in embed.fields)
-    return "\n".join(part for part in parts if part)
-
-
-def _extract_feedback_target_user_id(message: discord.Message) -> Optional[int]:
-    mentioned_user_ids = [member.id for member in message.mentions if member.id != message.author.id]
-    if len(mentioned_user_ids) == 1:
-        return mentioned_user_ids[0]
-    if mentioned_user_ids:
-        return mentioned_user_ids[0]
-
-    combined = _build_feedback_message_text(message)
-    for match in MENTION_PATTERN.finditer(combined):
-        user_id = int(match.group(1))
-        if user_id != message.author.id:
-            return user_id
-    return None
-
-
-def _extract_feedback_rating_from_message(message: discord.Message) -> Optional[int]:
-    for embed in message.embeds:
-        rating = _extract_rating("\n".join([
-            embed.title or "",
-            embed.description or "",
-            *(field.value for field in embed.fields),
-        ]))
-        if rating is not None:
-            return rating
-    return _extract_rating(message.content or "")
-
-
-def _message_targets_staff(message: discord.Message, staff_member: discord.Member) -> bool:
-    if staff_member in message.mentions:
-        return True
-
-    mention_tokens = {f"<@{staff_member.id}>", f"<@!{staff_member.id}>"}
-    content = message.content or ""
-    if any(token in content for token in mention_tokens):
-        return True
-
-    candidate_names = {
-        staff_member.display_name,
-        staff_member.name,
-    }
-    if staff_member.global_name:
-        candidate_names.add(staff_member.global_name)
-
-    lowered = content.lower()
-    for name in candidate_names:
-        if name and name.lower() in lowered:
-            return True
-
-    return False
-
-
-def _embed_targets_staff(embed: discord.Embed, staff_member: discord.Member) -> bool:
-    text_parts = [
-        embed.title or "",
-        embed.description or "",
-        getattr(embed.author, "name", ""),
-        getattr(embed.footer, "text", ""),
-    ]
-    text_parts.extend(field.name for field in embed.fields)
-    text_parts.extend(field.value for field in embed.fields)
-    combined = "\n".join(part for part in text_parts if part)
-
-    mention_tokens = {f"<@{staff_member.id}>", f"<@!{staff_member.id}>"}
-    if any(token in combined for token in mention_tokens):
-        return True
-
-    candidate_names = {
-        staff_member.display_name,
-        staff_member.name,
-    }
-    if staff_member.global_name:
-        candidate_names.add(staff_member.global_name)
-
-    lowered = combined.lower()
-    return any(name and name.lower() in lowered for name in candidate_names)
-
-
-async def _get_staff_feedback_stats(
-    guild_id: int,
-    channel_id: int,
-    staff_member: discord.Member,
-) -> tuple[Optional[float], int, str]:
-    data = load_staff_feedback_stats()
-    cache = data.get(str(guild_id), {})
-    if not isinstance(cache, dict) or int(cache.get("channel_id", 0) or 0) != channel_id:
-        return None, 0, "cached feedback"
-    member_stats = cache.get("members", {}).get(str(staff_member.id))
-    if not member_stats:
-        return None, 0, "cached feedback"
-
-    feedback_count = int(member_stats.get("feedback_count", 0))
-    total_rating = float(member_stats.get("total_rating", 0))
-    if feedback_count <= 0:
-        return None, 0, "cached feedback"
-
-    return total_rating / feedback_count, feedback_count, "cached feedback"
-
-
-def _build_empty_feedback_cache(channel_id: int) -> dict:
-    return {
-        "channel_id": channel_id,
-        "bootstrapped": False,
-        "last_synced_at": None,
-        "members": {},
-        "entries": {},
-    }
-
-
-def _record_feedback_entry(cache: dict, message_id: int, staff_user_id: int, rating: int):
-    _remove_feedback_entry(cache, message_id)
-
-    entries = cache.setdefault("entries", {})
-    members = cache.setdefault("members", {})
-    member_key = str(staff_user_id)
-    member_stats = members.setdefault(member_key, {"total_rating": 0, "feedback_count": 0})
-
-    member_stats["total_rating"] = int(member_stats.get("total_rating", 0)) + rating
-    member_stats["feedback_count"] = int(member_stats.get("feedback_count", 0)) + 1
-    entries[str(message_id)] = {
-        "staff_user_id": str(staff_user_id),
-        "rating": int(rating),
-    }
-
-
-def _remove_feedback_entry(cache: dict, message_id: int) -> bool:
-    entries = cache.setdefault("entries", {})
-    entry = entries.pop(str(message_id), None)
-    if not entry:
-        return False
-
-    members = cache.setdefault("members", {})
-    member_key = str(entry.get("staff_user_id"))
-    member_stats = members.get(member_key)
-    if not member_stats:
-        return True
-
-    member_stats["total_rating"] = int(member_stats.get("total_rating", 0)) - int(entry.get("rating", 0))
-    member_stats["feedback_count"] = int(member_stats.get("feedback_count", 0)) - 1
-
-    if member_stats["feedback_count"] <= 0:
-        members.pop(member_key, None)
-    return True
-
-
-def _finalize_feedback_cache(cache: dict):
-    cache["bootstrapped"] = True
-    cache["last_synced_at"] = int(time.time())
-
-
-async def _ensure_staff_feedback_cache(feedback_channel) -> tuple[Optional[dict], str]:
-    data = load_staff_feedback_stats()
-    guild_key = str(feedback_channel.guild.id)
-    cache = data.get(guild_key)
-    if not isinstance(cache, dict) or int(cache.get("channel_id", 0) or 0) != feedback_channel.id:
-        return None, "cache unavailable"
-    return cache, "cached feedback"
-
-
-def _save_feedback_entry(guild_id: int, channel_id: int, message_id: int, staff_user_id: int, rating: int):
-    data = load_staff_feedback_stats()
-    guild_key = str(guild_id)
-    cache = data.get(guild_key)
-    if not isinstance(cache, dict) or int(cache.get("channel_id", 0) or 0) != channel_id:
-        cache = _build_empty_feedback_cache(channel_id)
-        data[guild_key] = cache
-
-    _record_feedback_entry(cache, message_id, staff_user_id, rating)
-    save_staff_feedback_stats(data)
-
-
-def _set_feedback_cache_for_guild(guild_id: int, cache: dict):
-    data = load_staff_feedback_stats()
-    data[str(guild_id)] = cache
-    save_staff_feedback_stats(data)
-
-
-def _format_feedback_sync_elapsed(started_at: float) -> str:
-    elapsed = max(0, int(time.monotonic() - started_at))
-    minutes, seconds = divmod(elapsed, 60)
-    hours, minutes = divmod(minutes, 60)
-    if hours:
-        return f"{hours}h {minutes}m {seconds}s"
-    if minutes:
-        return f"{minutes}m {seconds}s"
-    return f"{seconds}s"
-
-
-def _build_feedback_sync_embed(
-    guild: discord.Guild,
-    *,
-    title: str,
-    status: str,
-    color: int,
-    percent: int,
-    scanned_messages: int,
-    recorded_entries: int,
-    started_at: float,
-    synced_at: Optional[int] = None,
-) -> discord.Embed:
-    embed = discord.Embed(
-        title=title,
-        description=(
-            f"> **Status:** {status}\n"
-            f"> **Progress:** `{percent}%`\n"
-            f"> **Messages Scanned:** `{scanned_messages}`\n"
-            f"> **Feedback Entries Recorded:** `{recorded_entries}`\n"
-            f"> **Elapsed:** `{_format_feedback_sync_elapsed(started_at)}`"
-        ),
-        color=color,
-        timestamp=discord.utils.utcnow(),
-    )
-    embed.set_author(name=guild.name, icon_url=guild.icon.url if guild.icon else CSRP_ICON)
-    if synced_at is not None:
-        embed.add_field(name="Completed", value=f"<t:{synced_at}:F>", inline=False)
-    brand_footer(embed)
-    return embed
-
-
-def _remove_feedback_entry_for_guild(guild_id: int, channel_id: int, message_id: int) -> bool:
-    data = load_staff_feedback_stats()
-    cache = data.get(str(guild_id))
-    if not isinstance(cache, dict) or int(cache.get("channel_id", 0) or 0) != channel_id:
-        return False
-    if not _remove_feedback_entry(cache, message_id):
-        return False
-    save_staff_feedback_stats(data)
-    return True
-
-
 def _get_target_role_ids(
     settings: dict,
     retirement: dict,
@@ -398,8 +96,6 @@ def _get_target_role_ids(
     base_role_id = BASE_ROLE_BY_RANK.get(demoted_rank)
     if base_role_id:
         target_role_ids.append(base_role_id)
-    else:
-        warnings.append(f"No base role mapping exists for **{demoted_rank}**.")
 
     target_role_ids.extend(EXTRA_ROLE_IDS_BY_RANK.get(demoted_rank, []))
 
@@ -460,142 +156,148 @@ def _rank_related_role_ids(settings: dict, rank: str) -> set[int]:
     return role_ids
 
 
+def _rank_display(guild: discord.Guild, settings: dict, rank: str) -> str:
+    if rank == "N/A":
+        return "N/A"
+    role_id = settings.get("rank_roles", {}).get(rank)
+    role = guild.get_role(role_id) if role_id else None
+    return role.mention if role else f"**{rank}**"
+
+
 class StaffManagement(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        self._feedback_sync_jobs: dict[int, asyncio.Lock] = {}
 
-    def _get_feedback_sync_lock(self, guild_id: int) -> asyncio.Lock:
-        lock = self._feedback_sync_jobs.get(guild_id)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._feedback_sync_jobs[guild_id] = lock
-        return lock
-
-    async def _resolve_feedback_channel(self, guild: discord.Guild) -> Optional[discord.abc.GuildChannel]:
-        settings = get_guild_settings(guild.id)
-        feedback_channel_id = settings.get("staff_feedback_channel")
-        if not feedback_channel_id:
-            return None
-
-        feedback_channel = self.bot.get_channel(feedback_channel_id)
-        if feedback_channel:
-            return feedback_channel
+    async def _infract(self, ctx: commands.Context, member: str, punishment: str, reason: str, *, channel_setting_key: str, not_found_label: str):
+        settings = get_guild_settings(ctx.guild.id)
+        channel_id = settings.get(channel_setting_key)
+        infract_channel = self.bot.get_channel(channel_id) if channel_id else None
+        if infract_channel is None:
+            await ctx.send(embed=error_embed("Channel Not Found", f"The {not_found_label} channel could not be found."))
+            return
 
         try:
-            return await self.bot.fetch_channel(feedback_channel_id)
-        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-            return None
+            target = await resolve_infraction_target(self.bot, ctx.guild, member)
+        except commands.BadArgument as exc:
+            await ctx.send(embed=error_embed("User Not Found", str(exc)))
+            return
 
-    async def _run_feedback_sync(
-        self,
-        feedback_channel,
-        progress_message: discord.Message,
-    ) -> tuple[dict, int, int]:
-        oldest_messages = [message async for message in feedback_channel.history(limit=1, oldest_first=True)]
-        if not oldest_messages:
-            cache = _build_empty_feedback_cache(feedback_channel.id)
-            _finalize_feedback_cache(cache)
-            _set_feedback_cache_for_guild(feedback_channel.guild.id, cache)
-            return cache, 0, 0
+        record, delivered = await issue_infraction(
+            self.bot,
+            guild=ctx.guild,
+            channel=infract_channel,
+            target=target,
+            punishment=punishment,
+            reason=reason,
+            issuer=ctx.author,
+        )
 
-        newest_messages = [message async for message in feedback_channel.history(limit=1)]
-        oldest_timestamp = oldest_messages[0].created_at.timestamp()
-        newest_timestamp = newest_messages[0].created_at.timestamp() if newest_messages else oldest_timestamp
-        total_span = max(newest_timestamp - oldest_timestamp, 0)
+        if ctx.message:
+            try:
+                await ctx.message.delete()
+            except (discord.NotFound, discord.Forbidden):
+                pass
 
-        cache = _build_empty_feedback_cache(feedback_channel.id)
-        progress_state = {
-            "processed": 0,
-            "recorded": 0,
-            "percent": 0,
-            "status": "Scanning channel history...",
-            "done": False,
-        }
-        started_at = time.monotonic()
+        if delivered:
+            await ctx.send(
+                embed=success_embed(
+                    "User Infracted",
+                    f"The user has been successfully infracted. Infraction ID: `{record['ref_id']}`.",
+                ),
+                delete_after=10,
+            )
+            return
 
-        async def update_progress_loop():
-            while not progress_state["done"]:
-                await asyncio.sleep(15)
-                if progress_state["done"]:
-                    break
-                embed = _build_feedback_sync_embed(
-                    feedback_channel.guild,
-                    title="Feedback Sync In Progress",
-                    status=progress_state["status"],
-                    color=BLANK_COLOR,
-                    percent=int(progress_state["percent"]),
-                    scanned_messages=int(progress_state["processed"]),
-                    recorded_entries=int(progress_state["recorded"]),
-                    started_at=started_at,
-                )
+        await ctx.send(
+            embed=warning_embed(
+                "DM Failed",
+                f"Infraction `{record['ref_id']}` has been posted, but the user could not be DM'd, "
+                "so they have no appeal button.",
+            ),
+            ephemeral=True,
+        )
+
+    async def _promote(self, ctx: commands.Context, user: discord.Member, new_rank: str, old_rank: str, reason: str, *, channel_setting_key: str):
+        settings = get_guild_settings(ctx.guild.id)
+
+        current_role_ids = _rank_related_role_ids(settings, old_rank)
+        target_role_ids = _rank_related_role_ids(settings, new_rank)
+
+        if not target_role_ids:
+            await ctx.send(embed=error_embed("Role Not Configured", f"No role mapping exists for **{new_rank}**."))
+            return
+
+        missing_role_ids = []
+        target_roles = []
+        for role_id in target_role_ids:
+            role = ctx.guild.get_role(role_id)
+            if role is None:
+                missing_role_ids.append(role_id)
+                continue
+            target_roles.append(role)
+
+        if missing_role_ids:
+            missing_text = ", ".join(f"`{role_id}`" for role_id in missing_role_ids)
+            await ctx.send(embed=error_embed("Role Not Found", f"These promotion roles no longer exist in this server: {missing_text}"))
+            return
+
+        removable_role_ids = current_role_ids - target_role_ids
+        roles_to_remove = [role for role in user.roles if role.id in removable_role_ids]
+        roles_to_add = [role for role in target_roles if role not in user.roles]
+
+        if not roles_to_remove and not roles_to_add:
+            await ctx.send(embed=warning_embed(
+                "No Role Changes",
+                f"{user.mention} already has the expected roles for **{new_rank}**.",
+            ))
+            return
+
+        try:
+            if roles_to_add:
+                await user.add_roles(*roles_to_add, reason=f"Promoted by {ctx.author.name}: {reason}")
+            if roles_to_remove:
+                await user.remove_roles(*roles_to_remove, reason=f"Promoted by {ctx.author.name}: {reason}")
+        except discord.Forbidden:
+            await ctx.send(embed=error_embed("Missing Permissions", "I don't have permission to update roles for this user."))
+            return
+
+        log_embed = discord.Embed(
+            title="Police Officer Promoted",
+            description=embed_description(
+                (
+                    f"> **User:** {user_tag(user)}\n"
+                    f"> **Promoted By:** {user_tag(ctx.author)}"
+                ),
+                (
+                    f"> **Previous Rank:** {_rank_display(ctx.guild, settings, old_rank)}\n"
+                    f"> **New Rank:** {_rank_display(ctx.guild, settings, new_rank)}\n"
+                    f"> **Reason:** {reason}"
+                ),
+                f"> **Date:** <t:{int(time.time())}:f>",
+            ),
+            color=BLANK_COLOR,
+            timestamp=discord.utils.utcnow(),
+        )
+        log_embed.set_author(name=ctx.guild.name, icon_url=ctx.guild.icon.url if ctx.guild.icon else LAPD_ICON)
+        log_embed.set_thumbnail(url=user.display_avatar.url)
+        brand_footer(log_embed)
+
+        channel_id = settings.get(channel_setting_key)
+        if channel_id:
+            promo_channel = self.bot.get_channel(channel_id)
+            if promo_channel:
                 try:
-                    await progress_message.edit(embed=embed)
+                    await promo_channel.send(content=user.mention, embed=log_embed)
                 except discord.HTTPException:
                     pass
 
-        progress_task = asyncio.create_task(update_progress_loop())
+        await ctx.send(embed=success_embed(
+            "Promotion Processed",
+            f"{user.mention} has been promoted from **{old_rank}** to **{new_rank}**.",
+        ))
 
-        try:
-            async for message in feedback_channel.history(limit=None, oldest_first=True):
-                progress_state["processed"] += 1
-
-                target_user_id = _extract_feedback_target_user_id(message)
-                rating = _extract_feedback_rating_from_message(message)
-                if target_user_id is not None and rating is not None:
-                    _record_feedback_entry(cache, message.id, target_user_id, rating)
-                    progress_state["recorded"] += 1
-
-                if total_span <= 0:
-                    progress_state["percent"] = 100
-                else:
-                    traversed = max(message.created_at.timestamp() - oldest_timestamp, 0)
-                    progress_state["percent"] = min(99, int((traversed / total_span) * 100))
-        finally:
-            progress_state["done"] = True
-            progress_task.cancel()
-            try:
-                await progress_task
-            except asyncio.CancelledError:
-                pass
-
-        _finalize_feedback_cache(cache)
-        _set_feedback_cache_for_guild(feedback_channel.guild.id, cache)
-        return cache, progress_state["processed"], progress_state["recorded"]
-
-    @commands.Cog.listener()
-    async def on_message(self, message: discord.Message):
-        if message.guild is None or message.author.bot:
-            return
-
-        settings = get_guild_settings(message.guild.id)
-        feedback_channel_id = settings.get("staff_feedback_channel")
-        if feedback_channel_id != message.channel.id:
-            return
-
-        target_user_id = _extract_feedback_target_user_id(message)
-        rating = _extract_feedback_rating_from_message(message)
-        if target_user_id is None or rating is None:
-            return
-
-        _save_feedback_entry(message.guild.id, message.channel.id, message.id, target_user_id, rating)
-
-    @commands.Cog.listener()
-    async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent):
-        if payload.guild_id is None:
-            return
-        _remove_feedback_entry_for_guild(payload.guild_id, payload.channel_id, payload.message_id)
-
-    @commands.Cog.listener()
-    async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent):
-        if payload.guild_id is None:
-            return
-
-        for message_id in payload.message_ids:
-            _remove_feedback_entry_for_guild(payload.guild_id, payload.channel_id, message_id)
-
-    @commands.hybrid_command(name="retire", description="Retire a staff member, removing their staff roles.")
-    @app_commands.describe(user="The staff member to retire")
+    @commands.hybrid_command(name="retire", description="Retire a police officer, removing their staff roles.")
+    @app_commands.describe(user="The police officer to retire")
     async def retire(self, ctx: commands.Context, user: discord.Member):
         settings = get_guild_settings(ctx.guild.id)
 
@@ -639,7 +341,7 @@ class StaffManagement(commands.Cog):
 
         removed_text = ", ".join(r.mention for r in user_staff_roles)
         log_embed = discord.Embed(
-            title="Staff Member Retired",
+            title="Police Officer Retired",
             description=embed_description(
                 (
                     f"> **User:** {user_tag(user)}\n"
@@ -652,7 +354,7 @@ class StaffManagement(commands.Cog):
             color=BLANK_COLOR,
             timestamp=discord.utils.utcnow(),
         )
-        log_embed.set_author(name=ctx.guild.name, icon_url=ctx.guild.icon.url if ctx.guild.icon else CSRP_ICON)
+        log_embed.set_author(name=ctx.guild.name, icon_url=ctx.guild.icon.url if ctx.guild.icon else LAPD_ICON)
         log_embed.set_thumbnail(url=user.display_avatar.url)
         brand_footer(log_embed)
 
@@ -670,8 +372,8 @@ class StaffManagement(commands.Cog):
             f"{user_tag(user)} has been retired. Their roles have been saved for potential reinstatement.",
         ))
 
-    @commands.hybrid_command(name="reinstate", description="Reinstate a retired staff member with a one-rank demotion.")
-    @app_commands.describe(user="The retired staff member to reinstate")
+    @commands.hybrid_command(name="reinstate", description="Reinstate a retired police officer with a one-rank demotion.")
+    @app_commands.describe(user="The retired police officer to reinstate")
     async def reinstate(self, ctx: commands.Context, user: discord.Member):
         settings = get_guild_settings(ctx.guild.id)
 
@@ -744,7 +446,7 @@ class StaffManagement(commands.Cog):
         remove_retirement(ctx.guild.id, user.id)
 
         log_embed = discord.Embed(
-            title="Staff Member Reinstated",
+            title="Police Officer Reinstated",
             description=embed_description(
                 (
                     f"> **User:** {user_tag(user)}\n"
@@ -759,7 +461,7 @@ class StaffManagement(commands.Cog):
             color=BLANK_COLOR,
             timestamp=discord.utils.utcnow(),
         )
-        log_embed.set_author(name=ctx.guild.name, icon_url=ctx.guild.icon.url if ctx.guild.icon else CSRP_ICON)
+        log_embed.set_author(name=ctx.guild.name, icon_url=ctx.guild.icon.url if ctx.guild.icon else LAPD_ICON)
         log_embed.set_thumbnail(url=user.display_avatar.url)
         brand_footer(log_embed)
 
@@ -780,8 +482,8 @@ class StaffManagement(commands.Cog):
             ),
         ))
 
-    @commands.hybrid_command(name="demote", description="Demote a staff member by one rank.")
-    @app_commands.describe(user="The staff member to demote", reason="The reason for the demotion")
+    @commands.hybrid_command(name="demote", description="Demote a police officer by one rank.")
+    @app_commands.describe(user="The police officer to demote", reason="The reason for the demotion")
     async def demote(self, ctx: commands.Context, user: discord.Member, *, reason: str):
         settings = get_guild_settings(ctx.guild.id)
 
@@ -789,7 +491,8 @@ class StaffManagement(commands.Cog):
             await ctx.send(embed=error_embed("Not Permitted", "You do not have permission to use this command."))
             return
 
-        infract_channel = self.bot.get_channel(INFRACTION_CHANNEL)
+        channel_id = settings.get("infraction_channel")
+        infract_channel = self.bot.get_channel(channel_id) if channel_id else None
         if infract_channel is None:
             await ctx.send(embed=error_embed("Channel Not Found", "The infraction channel could not be found."))
             return
@@ -857,290 +560,66 @@ class StaffManagement(commands.Cog):
             await ctx.send(embed=error_embed("Missing Permissions", "I don't have permission to update roles for this user."))
             return
 
-        infraction_embed = build_infraction_embed(user, "Demote", reason, ctx.author)
-        await infract_channel.send(f"<@{user.id}>", embed=infraction_embed, legacy_embeds=True)
+        # Demotions are filed like any other infraction so `-lookup` can find them by ID.
+        ref_id = new_ref_id()
+        message = await infract_channel.send(
+            f"<@{user.id}>",
+            embed=build_infraction_embed(user, "Demote", reason, ctx.author, ref_id),
+            view=copy_id_view(ref_id),
+        )
+        save_infraction({
+            "ref_id": ref_id,
+            "guild_id": ctx.guild.id,
+            "user_id": user.id,
+            "user_name": str(user),
+            "action": "Demote",
+            "reason": reason,
+            "issuer_id": ctx.author.id,
+            "issuer_name": str(ctx.author),
+            "channel_id": infract_channel.id,
+            "message_id": message.id,
+            "message_url": message.jump_url,
+            "created_at": int(time.time()),
+            "appeal": None,
+            "status": None,
+            "reviewer_id": None,
+            "decision_reason": None,
+        })
 
         await ctx.send(embed=success_embed(
             "Demotion Processed",
             f"{user.mention} has been demoted from **{highest_rank}** to **{demoted_rank}**.",
         ))
 
-    @commands.hybrid_command(name="staff_feedback", description="Leave feedback for a staff member.")
+    @commands.hybrid_command(name="infract2", description="Infracts an Internal Affairs member.")
+    @is_infract2_authorized()
+    @app_commands.describe(member="The user to infract. Supports a member, user ID, or mention.")
+    async def infract2(self, ctx: commands.Context, member: str, punishment: str, *, reason: str):
+        await self._infract(ctx, member, punishment, reason, channel_setting_key="ia_infraction_channel", not_found_label="IA infraction")
+
+    @commands.hybrid_command(name="promote", description="Promote a police officer to a new rank.")
+    @is_promote_authorized()
     @app_commands.describe(
-        user="The staff member to leave feedback for",
-        rating="Rating out of 10 (1-10)",
-        reason="Your feedback / reason for the rating",
+        user="The police officer to promote",
+        new_rank="The rank being promoted to",
+        old_rank="The police officer's current rank",
+        reason="The reason for the promotion",
     )
-    async def staff_feedback(self, ctx: commands.Context, user: discord.Member, rating: int, *, reason: str):
-        if ctx.interaction and not ctx.interaction.response.is_done():
-            await ctx.defer(ephemeral=True)
+    @app_commands.choices(new_rank=RANK_CHOICES, old_rank=OLD_RANK_CHOICES)
+    async def promote(self, ctx: commands.Context, user: discord.Member, new_rank: str, old_rank: str, *, reason: str):
+        await self._promote(ctx, user, new_rank, old_rank, reason, channel_setting_key="promotion_channel")
 
-        if ctx.author.id in load_feedback_blacklist():
-            await ctx.send(
-                embed=error_embed(
-                    "Blacklisted",
-                    "You are blacklisted from sending staff feedback.",
-                ),
-                ephemeral=True,
-            )
-            return
-
-        if ctx.author.id == user.id:
-            await ctx.send(
-                embed=error_embed(
-                    "Invalid Target",
-                    "You cannot leave staff feedback for yourself.",
-                ),
-                ephemeral=True,
-            )
-            return
-
-        if rating < 1 or rating > 10:
-            await ctx.send(embed=error_embed("Invalid Rating", "Rating must be between **1** and **10**."))
-            return
-
-        settings = get_guild_settings(ctx.guild.id)
-
-        staff_role_ids = set(settings.get("staff_roles", []))
-        if not staff_role_ids:
-            await ctx.send(embed=error_embed("Not Configured", "Staff roles have not been configured. Use `/settings` to set them up."))
-            return
-
-        user_is_staff = any(r.id in staff_role_ids for r in user.roles)
-        if not user_is_staff:
-            await ctx.send(embed=error_embed("Not Staff", f"{user.mention} is not a staff member."))
-            return
-
-        feedback_channel_id = settings.get("staff_feedback_channel")
-        if not feedback_channel_id:
-            await ctx.send(embed=error_embed("Not Configured", "Staff feedback channel has not been configured. Use `/settings` to set it up."))
-            return
-
-        feedback_channel = await self._resolve_feedback_channel(ctx.guild)
-        if not feedback_channel:
-            await ctx.send(embed=error_embed("Channel Not Found", "The configured staff feedback channel could not be found."))
-            return
-
-        average_rating, feedback_count, _ = await _get_staff_feedback_stats(ctx.guild.id, feedback_channel.id, user)
-
-        embed = discord.Embed(
-            title="Staff Feedback",
-            description=(
-                f"> **User:** {user.display_name}\n"
-                f"> **Rating:** `{rating}/10`\n"
-                f"> **Reason:** {reason}"
-            ),
-            color=BLANK_COLOR,
-            timestamp=discord.utils.utcnow(),
-        )
-        embed.set_author(name=ctx.guild.name, icon_url=ctx.guild.icon.url if ctx.guild.icon else CSRP_ICON)
-        embed.set_thumbnail(url=user.display_avatar.url)
-        cache_data = load_staff_feedback_stats().get(str(ctx.guild.id), {})
-        has_full_history = isinstance(cache_data, dict) and bool(cache_data.get("bootstrapped")) and int(cache_data.get("channel_id", 0) or 0) == feedback_channel.id
-        if average_rating is None:
-            average_text = "No previous feedback found."
-        else:
-            average_text = f"`{average_rating:.2f}/10` across `{feedback_count}` previous entr{'y' if feedback_count == 1 else 'ies'}."
-            if not has_full_history:
-                average_text += " Historical sync has not been completed yet, so this only reflects cached entries."
-        embed.add_field(name="Average Rating", value=average_text, inline=False)
-        embed.set_footer(text=f"Feedback by {ctx.author.name}", icon_url=ctx.author.display_avatar.url)
-
-        try:
-            feedback_message = await feedback_channel.send(
-                content=user.mention,
-                embed=embed,
-                allowed_mentions=discord.AllowedMentions(users=[user]),
-            )
-        except discord.Forbidden:
-            await ctx.send(embed=error_embed("Missing Permissions", "I don't have permission to post in the configured staff feedback channel."))
-            return
-        except discord.HTTPException:
-            await ctx.send(embed=error_embed("Send Failed", "I couldn't submit the feedback due to a Discord API error."))
-            return
-
-        _save_feedback_entry(ctx.guild.id, feedback_channel.id, feedback_message.id, user.id, rating)
-
-        await ctx.send(embed=success_embed("Feedback Submitted", f"Your feedback for {user.mention} has been submitted."), ephemeral = True)
-
-    @commands.hybrid_command(name="feedback_blacklist", description="Blacklists a user from sending staff feedback.")
-    @app_commands.describe(user="The user to blacklist from staff feedback")
-    async def feedback_blacklist(self, ctx: commands.Context, user: discord.Member):
-        if ctx.guild is None:
-            await ctx.send(embed=error_embed("Server Only", "This command can only be used in a server."))
-            return
-
-        if not member_has_rank_or_higher(ctx.author, "Internal Affairs"):
-            await ctx.send(
-                embed=error_embed("Insufficient Permissions", "You must be **Internal Affairs** or higher to use this command."),
-                ephemeral=True,
-            )
-            return
-
-        blacklisted_user_ids = load_feedback_blacklist()
-        if user.id in blacklisted_user_ids:
-            await ctx.send(
-                embed=warning_embed("Already Blacklisted", f"{user.mention} is already blacklisted from sending staff feedback."),
-                ephemeral=True,
-            )
-            return
-
-        view = ConfirmView(ctx.author, timeout=15)
-        embed = discord.Embed(
-            title="Confirm Feedback Blacklist",
-            description=(
-                f"Are you sure you want to blacklist **{user.display_name}** from sending staff feedback?\n\n"
-                f"> **Requested By:** {ctx.author.mention}\n"
-                f"> **Target:** {user.mention}"
-            ),
-            color=BLANK_COLOR,
-        )
-        embed.set_author(name=ctx.guild.name, icon_url=ctx.guild.icon.url if ctx.guild.icon else "")
-        brand_footer(embed)
-        msg = await ctx.send(embed=embed, view=view)
-        view.message = msg
-        await view.wait()
-
-        if view.value:
-            append_feedback_blacklist_user(user.id)
-            await msg.edit(
-                embed=success_embed("User Blacklisted", f"**{user.name}** has been blacklisted from sending staff feedback."),
-                view=None,
-            )
-        elif view.value is False:
-            await msg.edit(
-                embed=discord.Embed(title="Action Cancelled", description="The action has been cancelled.", color=BLANK_COLOR),
-                view=None,
-            )
-        else:
-            await msg.edit(
-                embed=discord.Embed(title="Action Timed Out", description="The action has timed out.", color=BLANK_COLOR),
-                view=None,
-            )
-
-    @commands.hybrid_command(name="remove_feedback_blacklist", description="Removes a user from the staff feedback blacklist.")
-    @app_commands.describe(user="The user to remove from the feedback blacklist")
-    async def remove_feedback_blacklist(self, ctx: commands.Context, user: discord.Member):
-        if ctx.guild is None:
-            await ctx.send(embed=error_embed("Server Only", "This command can only be used in a server."))
-            return
-
-        if not member_has_rank_or_higher(ctx.author, "Internal Affairs"):
-            await ctx.send(
-                embed=error_embed("Insufficient Permissions", "You must be **Internal Affairs** or higher to use this command."),
-                ephemeral=True,
-            )
-            return
-
-        blacklisted_user_ids = load_feedback_blacklist()
-        if user.id not in blacklisted_user_ids:
-            await ctx.send(
-                embed=warning_embed("Not Blacklisted", f"{user.mention} is not currently blacklisted from sending staff feedback."),
-                ephemeral=True,
-            )
-            return
-
-        view = ConfirmView(ctx.author, timeout=15)
-        embed = discord.Embed(
-            title="Confirm Feedback Unblacklist",
-            description=(
-                f"Are you sure you want to remove **{user.display_name}** from the feedback blacklist?\n\n"
-                f"> **Requested By:** {ctx.author.mention}\n"
-                f"> **Target:** {user.mention}"
-            ),
-            color=BLANK_COLOR,
-        )
-        embed.set_author(name=ctx.guild.name, icon_url=ctx.guild.icon.url if ctx.guild.icon else "")
-        brand_footer(embed)
-        msg = await ctx.send(embed=embed, view=view)
-        view.message = msg
-        await view.wait()
-
-        if view.value:
-            try:
-                with open(feedback_blacklists, "r") as file:
-                    lines = file.readlines()
-                with open(feedback_blacklists, "w") as file:
-                    for line in lines:
-                        if f"{{userid: {user.id}}}" not in line:
-                            file.write(line)
-            except FileNotFoundError:
-                pass
-            await msg.edit(
-                embed=success_embed("User Removed", f"**{user.name}** has been removed from the feedback blacklist."),
-                view=None,
-            )
-        elif view.value is False:
-            await msg.edit(
-                embed=discord.Embed(title="Action Cancelled", description="The action has been cancelled.", color=BLANK_COLOR),
-                view=None,
-            )
-        else:
-            await msg.edit(
-                embed=discord.Embed(title="Action Timed Out", description="The action has timed out.", color=BLANK_COLOR),
-                view=None,
-            )
-
-    @commands.hybrid_command(name="feedbacksync", description="Sync the full staff feedback channel history into the cache.")
-    @is_bot_dev()
-    async def feedbacksync(self, ctx: commands.Context):
-        if ctx.guild is None:
-            await ctx.send(embed=error_embed("Server Only", "This command can only be used in a server."))
-            return
-
-        if ctx.interaction and not ctx.interaction.response.is_done():
-            await ctx.defer(ephemeral=True)
-
-        feedback_channel = await self._resolve_feedback_channel(ctx.guild)
-        if not feedback_channel:
-            await ctx.send(embed=error_embed("Channel Not Found", "The configured staff feedback channel could not be found."))
-            return
-
-        lock = self._get_feedback_sync_lock(ctx.guild.id)
-        if lock.locked():
-            await ctx.send(embed=warning_embed("Sync Already Running", "A feedback sync is already in progress for this server."), ephemeral=True)
-            return
-
-        started_at = time.monotonic()
-        initial_embed = _build_feedback_sync_embed(
-            ctx.guild,
-            title="Feedback Sync Starting",
-            status=f"Preparing to scan {feedback_channel.mention}...",
-            color=BLANK_COLOR,
-            percent=0,
-            scanned_messages=0,
-            recorded_entries=0,
-            started_at=started_at,
-        )
-        if ctx.interaction:
-            await ctx.send(embed=initial_embed, ephemeral=True)
-            progress_message = await ctx.interaction.original_response()
-        else:
-            progress_message = await ctx.send(embed=initial_embed)
-
-        async with lock:
-            try:
-                cache, scanned_messages, recorded_entries = await self._run_feedback_sync(feedback_channel, progress_message)
-            except (discord.Forbidden, discord.HTTPException, AttributeError):
-                failure_embed = error_embed(
-                    "Sync Failed",
-                    "I couldn't read the full feedback channel history. Check my permissions and try again.",
-                )
-                await progress_message.edit(embed=failure_embed)
-                return
-
-        completed_embed = _build_feedback_sync_embed(
-            ctx.guild,
-            title="Feedback Sync Complete",
-            status=f"Finished syncing {feedback_channel.mention}.",
-            color=BLANK_COLOR,
-            percent=100,
-            scanned_messages=scanned_messages,
-            recorded_entries=recorded_entries,
-            started_at=started_at,
-            synced_at=int(cache.get("last_synced_at") or time.time()),
-        )
-        await progress_message.edit(embed=completed_embed)
+    @commands.hybrid_command(name="promote2", description="Promote an Internal Affairs member to a new rank.")
+    @is_promote2_authorized()
+    @app_commands.describe(
+        user="The Internal Affairs member to promote",
+        new_rank="The rank being promoted to",
+        old_rank="The police officer's current rank",
+        reason="The reason for the promotion",
+    )
+    @app_commands.choices(new_rank=RANK_CHOICES, old_rank=OLD_RANK_CHOICES)
+    async def promote2(self, ctx: commands.Context, user: discord.Member, new_rank: str, old_rank: str, *, reason: str):
+        await self._promote(ctx, user, new_rank, old_rank, reason, channel_setting_key="ia_promotion_channel")
 
 
 async def setup(bot):

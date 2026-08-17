@@ -3,9 +3,9 @@ from discord.ext import commands
 import sentry_sdk
 import random
 
-from config import ERRORS_CHANNEL, CSRPUTILS_DEVS
+from config import ERRORS_CHANNEL, CSRPUTILS_DEVS, BotShutdown
 from cogs.helpers import (
-    BLANK_COLOR, CSRP_ICON, DEVELOPER,
+    BLANK_COLOR, LAPD_ICON, DEVELOPER,
     error_embed, brand_footer, embed_description, user_tag,
 )
 
@@ -31,6 +31,10 @@ class CommandErrorHandler(commands.Cog):
         if isinstance(error, commands.BotMissingPermissions):
             await ctx.send(embed=error_embed("Missing Permissions", "I lack the required permissions to execute this command. Please try again later."))
             return
+        if isinstance(error, BotShutdown):
+            # `-jensyy shutdown` is meant to leave the bot completely inert, so it
+            # answers nothing at all rather than replying to every attempted command.
+            return
         if isinstance(error, commands.CheckFailure):
             await ctx.send(embed=error_embed("Not Permitted", "You do not have permission to use this command."))
             return
@@ -39,6 +43,30 @@ class CommandErrorHandler(commands.Cog):
             return
         if isinstance(error, commands.NoPrivateMessage):
             await ctx.send(embed=error_embed("Server Only", "This command cannot be used in private messages."))
+            return
+        if isinstance(error, commands.RangeError):
+            # Scores are capped per category, so this is somebody's typo rather than a bug.
+            bounds = []
+            if error.minimum is not None:
+                bounds.append(f"at least `{error.minimum}`")
+            if error.maximum is not None:
+                bounds.append(f"no more than `{error.maximum}`")
+            await ctx.send(
+                embed=error_embed(
+                    "Out Of Range",
+                    f"`{error.value}` is not allowed here — it has to be {' and '.join(bounds)}.",
+                )
+            )
+            return
+        if isinstance(error, commands.UserInputError):
+            await ctx.send(
+                embed=error_embed(
+                    "Invalid Argument",
+                    f"{error}\n\n**Usage:** `-{ctx.command.qualified_name} {ctx.command.signature}`".strip()
+                    if ctx.command
+                    else str(error),
+                )
+            )
             return
 
         await self._handle_command_error(ctx, error)
@@ -64,8 +92,8 @@ class CommandErrorHandler(commands.Cog):
                     color=BLANK_COLOR,
                     timestamp=ctx.message.created_at,
                 )
-                embed.set_author(name="CSRP Utilities", icon_url=CSRP_ICON)
-                embed.set_thumbnail(url=CSRP_ICON)
+                embed.set_author(name="LAPD Management", icon_url=LAPD_ICON)
+                embed.set_thumbnail(url=LAPD_ICON)
                 brand_footer(embed)
                 await log_channel.send(embed=embed)
             except Exception as log_error:
@@ -92,11 +120,11 @@ class CommandErrorHandler(commands.Cog):
                 title="Command Failure",
                 description=(
                     f"An error occurred. If this persists, please [join our support server](https://discord.gg/B8959ZPPpp).\n\n"
-                    f"> {DEVELOPER} **{ctx.author.name}**, you are a CSRP Utilities developer."
+                    f"> {DEVELOPER} **{ctx.author.name}**, you are an LAPD Management developer."
                 ),
                 color=BLANK_COLOR,
             )
-            embed.set_author(name="CSRP Utilities", icon_url=CSRP_ICON)
+            embed.set_author(name="LAPD Management", icon_url=LAPD_ICON)
             embed.add_field(
                 name="Debug Information",
                 value=(
@@ -117,7 +145,7 @@ class CommandErrorHandler(commands.Cog):
             ),
             color=BLANK_COLOR,
         )
-        embed.set_author(name="CSRP Utilities", icon_url=CSRP_ICON)
+        embed.set_author(name="LAPD Management", icon_url=LAPD_ICON)
         brand_footer(embed)
         await ctx.send(embed=embed)
         raise error

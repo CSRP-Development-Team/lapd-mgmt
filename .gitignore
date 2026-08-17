@@ -2,6 +2,7 @@
 .env
 .env.*
 APIKeys.txt
+cookies.txt
 
 # Python cache and virtual environments
 __pycache__/
@@ -21,8 +22,6 @@ ENV/
 .coverage
 .coverage.*
 htmlcov/
-.next/
-node_modules/
 
 # IDE and OS files
 .idea/
@@ -47,20 +46,34 @@ blacklisted_users.txt
 casefile.txt
 received_logs.txt
 report_blacklists.txt
+activity.json
 afk.json
-dashboard_erlc_actions.json
-dashboard_permissions.json
-dashboard_evidence_logs.json
-dashboard_evidence_uploads/
+applications.json
+application_submissions.json
+arrests.json
+bot_shutdown.json
 data.json
+economy.json
+giveaways.json
+training_requests.json
+quarantine.json
 embed_messages.json
+feedback.json
 guild_settings.json
-hits.json
+infractions.json
 modlogs.json
+quota.json
+reports.json
 retirements.json
 ship_stats.json
-staff_feedback_stats.json
+suggestions.json
 testing_users.json
+tickets.json
+ticket_data.json
+tts_settings.json
+
+# Rendered ticket transcripts served by the transcript server
+transcripts/
 
 # Accidental version-marker files
 =*

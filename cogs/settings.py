@@ -6,8 +6,8 @@ import copy
 from pathlib import Path
 
 from cogs.helpers import (
-    BLANK_COLOR, CSRP_ICON, CHECK, CROSS,
-    brand_footer, success_embed, error_embed,
+    BLANK_COLOR, LAPD_ICON, CHECK, CROSS,
+    brand_footer,
 )
 
 SETTINGS_FILE = Path(__file__).resolve().parent.parent / "guild_settings.json"
@@ -26,6 +26,12 @@ def _display_role_list(guild: discord.Guild, role_ids: list[int]) -> str:
         return "`Not set`"
     return ", ".join(_display_role(guild, role_id) for role_id in role_ids)
 
+
+def _display_channel(guild: discord.Guild, channel_id: int | None) -> str:
+    if not channel_id:
+        return "`Not set`"
+    return f"<#{channel_id}>"
+
 DEFAULT_PERMISSION_ROLE_SETTINGS = {
     "moderation": [
         1137117556348567614,
@@ -38,16 +44,7 @@ DEFAULT_PERMISSION_ROLE_SETTINGS = {
         1337512102977605663,
         1337511934769234051,
     ],
-    "noah_or_directive": [1408307735329767585, 985228543191548004],
-    "sales_authorized": [
-        1137117556348567614,
-        1137129271769436340,
-        1157648329619021844,
-        1131166127964291172,
-        985228543191548004,
-    ],
     "bot_dev": [1340433106217205903, 968847690286903318, 985228543191548004, 1374173264330625155],
-    "training_instructor": [1131912432957263994, 1137129271769436340],
     "role_authorized": [
         1137117556348567614,
         1131166127964291172,
@@ -56,29 +53,26 @@ DEFAULT_PERMISSION_ROLE_SETTINGS = {
         968847690286903318,
         1331830954972549153,
     ],
-    "session_permitted": [1131166127964291172, 1157648329619021844, 985228543191548004, 968847690286903318, 1321363819519283220],
     "support": [1341282970966954024, 1323534294240727131, 1331830954972549153, 1323534294257500161, 1374173264330625155, 1362304603445657611, 1432238694626230283, 946398082462011403, 1220440120658890792, 1458893408151277844],
-    "bot_staff": [1340433106217205903, 1321363819519283220, 1323534294257500162, 1374173264330625155],
+    "infract_authorized": [],
+    "infract2_authorized": [],
+    "promote_authorized": [],
+    "promote2_authorized": [],
+    "deploy_authorized": [],
+    "applications": [],
+    "tickets": [],
+    "quarantine": [],
+    "embeds": [],
+    "giveaways": [],
+    "economy": [],
+    "quota": [],
+    "documents": [],
 }
 
 DEFAULT_PERMISSION_USER_SETTINGS = {
     "moderation": [],
-    "noah_or_directive": [],
-    "sales_authorized": [],
     "bot_dev": [],
-    "training_instructor": [],
     "role_authorized": [],
-    "session_permitted": [],
-    "authorized": [
-        1213915425369227334,
-        1218053009834246156,
-        736978544869113927,
-        826930759016120331,
-        1109142957866619013,
-        793162371702194207,
-        778630075071332372,
-        708643165514498068,
-    ],
     "support": [
         1213915425369227334,
         1218053009834246156,
@@ -91,65 +85,121 @@ DEFAULT_PERMISSION_USER_SETTINGS = {
         1224798895129890957,
         654110914311618561,
     ],
-    "bot_staff": [],
+    "infract_authorized": [],
+    "infract2_authorized": [],
+    "promote_authorized": [],
+    "promote2_authorized": [],
+    "deploy_authorized": [],
+    "applications": [],
+    "tickets": [],
+    "quarantine": [],
+    "embeds": [],
+    "giveaways": [],
+    "economy": [],
+    "quota": [],
+    "documents": [],
 }
 
 PERMISSION_ROLE_LABELS = {
     "moderation": "Moderation",
-    "noah_or_directive": "Noah / Directive",
-    "sales_authorized": "Sales",
     "bot_dev": "Bot Developers",
-    "training_instructor": "Training Instructors",
     "role_authorized": "Authorized Roles",
-    "session_permitted": "Session Permitted",
     "support": "Support Roles",
-    "bot_staff": "Bot Staff",
+    "infract_authorized": "Infractions (/infract)",
+    "infract2_authorized": "IA Infractions (/infract2)",
+    "promote_authorized": "Promotions (/promote)",
+    "promote2_authorized": "IA Promotions (/promote2)",
+    "deploy_authorized": "Deployments (/deploy)",
+    "applications": "Applications (/applications)",
+    "tickets": "Tickets (/tickets)",
+    "quarantine": "Quarantine (/quarantine)",
+    "embeds": "Embed Builder (/embed)",
+    "giveaways": "Giveaways (/giveaway)",
+    "economy": "Economy (-payout/-tax)",
+    "quota": "Quotas (-quota manage)",
+    "documents": "Document Register (-document manage)",
 }
 
 PERMISSION_USER_LABELS = {
     "moderation": "Moderation Users",
-    "noah_or_directive": "Noah / Directive Users",
-    "sales_authorized": "Sales Users",
     "bot_dev": "Bot Developer Users",
-    "training_instructor": "Training Instructor Users",
     "role_authorized": "Authorized Role Bypass Users",
-    "session_permitted": "Session Permitted Users",
-    "authorized": "Authorized Users",
     "support": "Support Users",
-    "bot_staff": "Bot Staff Users",
+    "infract_authorized": "Infraction Users",
+    "infract2_authorized": "IA Infraction Users",
+    "promote_authorized": "Promotion Users",
+    "promote2_authorized": "IA Promotion Users",
+    "deploy_authorized": "Deployment Users",
+    "applications": "Application Manager Users",
+    "tickets": "Ticket Manager Users",
+    "quarantine": "Quarantine Users",
+    "embeds": "Embed Builder Users",
+    "giveaways": "Giveaway Users",
+    "economy": "Economy Users",
+    "quota": "Quota Manager Users",
+    "documents": "Document Register Users",
 }
 
 DEFAULT_SETTINGS = {
     "staff_roles": [],
     "retirement_log_channel": None,
-    "hostage_review_channel": None,
-    "hostage_sticky_message_id": None,
-    "partnership_sticky_message_id": None,
+    "infraction_channel": 1160348145989988535,
+    "ia_infraction_channel": None,
+    "promotion_channel": None,
+    "ia_promotion_channel": None,
+    "deploy_channel": None,
+    "deploy_ping_role": 1208529244255158372,
+    "fto_role": None,
+    "server_log_channel": None,
+    "member_log_channel": None,
     "discord_checks_enabled": True,
     "feedback_enabled": False,
     "feedback_questions": ["Why did you decide to leave?"],
-    "staff_feedback_channel": None,
-    "partnership_log_channel": None,
-    "partnership_allowed_roles": [],
-    "embed_allowed_roles": [],
     "retire_allowed_roles": [],
     "rank_roles": {
-        "Senior Management": None,
-        "Management": None,
-        "Internal Affairs Supervisor": None,
-        "Internal Affairs": None,
-        "Trial Internal Affairs": None,
-        "Senior Admin": None,
-        "Admin": None,
-        "Junior Admin": None,
-        "Senior Moderator": None,
-        "Moderator": None,
+        "Chief of Police": None,
+        "Assistant Chief of Police": None,
+        "Deputy Chief of Police": None,
+        "Commander": None,
+        "Assistant Commander": None,
+        "Captain III": None,
+        "Captain II": None,
+        "Captain I": None,
+        "Lieutenant II": None,
+        "Lieutenant I": None,
+        "Sergeant II": None,
+        "Sergeant I": None,
+        "Police Officer III+I": None,
+        "Police Officer III": None,
+        "Police Officer II": None,
+        "Police Officer I": None,
     },
     "permission_roles": copy.deepcopy(DEFAULT_PERMISSION_ROLE_SETTINGS),
     "permission_users": copy.deepcopy(DEFAULT_PERMISSION_USER_SETTINGS),
 }
 
 RANK_ORDER = list(DEFAULT_SETTINGS["rank_roles"].keys())
+
+CHANNEL_SETTINGS = {
+    "retirement_log_channel": "Retirement Log Channel",
+    "infraction_channel": "Infraction Channel",
+    "ia_infraction_channel": "IA Infraction Channel",
+    "promotion_channel": "Promotion Channel",
+    "ia_promotion_channel": "IA Promotion Channel",
+    "deploy_channel": "Deploy Channel",
+    "server_log_channel": "Server Log Channel",
+    "member_log_channel": "Member Log Channel",
+}
+
+ROLE_LIST_SETTINGS = {
+    "staff_roles": "Staff Roles",
+    "retire_allowed_roles": "Retire/Reinstate/Demote Permissions",
+}
+
+SINGLE_ROLE_SETTINGS = {
+    "deploy_ping_role": "Deploy Ping Role",
+    "fto_role": "Field Training Officer Role",
+}
 
 
 def _merge_defaults(target: dict, defaults: dict) -> bool:
@@ -300,77 +350,25 @@ def member_has_rank_or_higher(member: discord.Member, minimum_rank: str) -> bool
 
 
 def dashboard_embed(guild: discord.Guild) -> discord.Embed:
-    settings = get_guild_settings(guild.id)
-
-    staff = _display_role_list(guild, settings.get("staff_roles", []))
-    log_ch = f"<#{settings['retirement_log_channel']}>" if settings.get("retirement_log_channel") else "`Not set`"
-    hostage_review_ch = f"<#{settings['hostage_review_channel']}>" if settings.get("hostage_review_channel") else "`Not set`"
-    fb_ch = f"<#{settings['staff_feedback_channel']}>" if settings.get("staff_feedback_channel") else "`Not set`"
-    partner_log_ch = f"<#{settings['partnership_log_channel']}>" if settings.get("partnership_log_channel") else "`Not set`"
-    discord_checks_on = f"{CHECK} Enabled" if settings.get("discord_checks_enabled", True) else f"{CROSS} Disabled"
-    fb_on = f"{CHECK} Enabled" if settings.get("feedback_enabled") else f"{CROSS} Disabled"
-    questions = settings.get("feedback_questions", [])
-    q_text = "\n".join(f"> `{i + 1}.` {q}" for i, q in enumerate(questions)) or "> None"
-    partner = _display_role_list(guild, settings.get("partnership_allowed_roles", []))
-    embed_roles = _display_role_list(guild, settings.get("embed_allowed_roles", []))
-    retire = _display_role_list(guild, settings.get("retire_allowed_roles", []))
-
-    rank_roles = settings.get("rank_roles", {})
-    rank_lines = []
-    for rank in RANK_ORDER:
-        rid = rank_roles.get(rank)
-        rank_lines.append(f"> **{rank}:** {_display_role(guild, rid)}")
-    rank_text = "\n".join(rank_lines)
-
-    desc = (
-        f"**Staff Roles:** {staff}\n"
-        f"**Retirement Log Channel:** {log_ch}\n"
-        f"**Hostage Review Channel:** {hostage_review_ch}\n"
-        f"**Staff Feedback Channel:** {fb_ch}\n"
-        f"**Partnership Log Channel:** {partner_log_ch}\n\n"
-        f"**Discord Checks:** {discord_checks_on}\n"
-        f"**Leave Feedback:** {fb_on}\n"
-        f"**Questions:**\n{q_text}\n\n"
-        f"**Partnership Permissions:** {partner}\n"
-        f"**Embed Creation Permissions:** {embed_roles}\n"
-        f"**Retire/Reinstate/Demote Permissions:** {retire}\n\n"
-        f"**Rank Roles:**\n{rank_text}\n\n"
-        f"**Command Permission Checks:** Configure these from the Permission Checks menu."
+    embed = discord.Embed(
+        title="Server Settings",
+        description=(
+            "Use the dropdown below to pick a category, then configure each setting.\n\n"
+            "> **Channels** — infraction, promotion, retirement log, and deploy channels\n"
+            "> **Roles & Ranks** — staff roles, retire permissions, deploy ping role, rank role mapping\n"
+            "> **Permission Checks** — who can use each restricted command\n"
+            "> **General** — leave feedback and Discord check toggles"
+        ),
+        color=BLANK_COLOR,
     )
-
-    embed = discord.Embed(title="Server Settings", description=desc, color=BLANK_COLOR)
-    embed.set_author(name="CSRP Utilities", icon_url=CSRP_ICON)
+    embed.set_author(name="LAPD Management", icon_url=LAPD_ICON)
     brand_footer(embed)
     return embed
 
 
-async def send_settings_dashboard(destination, guild: discord.Guild, view: discord.ui.View):
-    await destination.send(
-        embed=dashboard_embed(guild),
-        view=view,
-        allowed_mentions=SETTINGS_ALLOWED_MENTIONS,
-    )
-
-
-async def edit_settings_dashboard(response, guild: discord.Guild, view: discord.ui.View):
-    await response.edit_message(
-        embed=dashboard_embed(guild),
-        view=view,
-        allowed_mentions=SETTINGS_ALLOWED_MENTIONS,
-    )
-
-
-async def refresh_settings_dashboard(message: discord.Message, guild: discord.Guild, view: discord.ui.View):
-    await message.edit(
-        embed=dashboard_embed(guild),
-        view=view,
-        allowed_mentions=SETTINGS_ALLOWED_MENTIONS,
-    )
-
-
-class DashboardView(discord.ui.View):
-    def __init__(self, guild: discord.Guild, author: discord.Member):
-        super().__init__(timeout=300)
+class BaseSettingsView(discord.ui.View):
+    def __init__(self, guild: discord.Guild, author: discord.Member, *, timeout: float = 300):
+        super().__init__(timeout=timeout)
         self.guild = guild
         self.author = author
 
@@ -380,82 +378,165 @@ class DashboardView(discord.ui.View):
             return False
         return True
 
+    def get_embed(self) -> discord.Embed:
+        raise NotImplementedError
+
+
+async def render(response, view: BaseSettingsView):
+    await response.edit_message(embed=view.get_embed(), view=view)
+
+
+class DashboardView(BaseSettingsView):
+    def get_embed(self) -> discord.Embed:
+        return dashboard_embed(self.guild)
+
     @discord.ui.select(
-        placeholder="Choose a setting to configure...",
+        placeholder="Choose a category...",
         options=[
-            discord.SelectOption(label="Staff Roles", value="staff_roles", description="Roles removed on retirement"),
-            discord.SelectOption(label="Retirement Log Channel", value="retirement_log_channel", description="Where retirement/reinstatement logs go"),
-            discord.SelectOption(label="Hostage Review Channel", value="hostage_review_channel", description="Where hostage requests are reviewed"),
-            discord.SelectOption(label="Staff Feedback Channel", value="staff_feedback_channel", description="Where staff feedback is posted"),
-            discord.SelectOption(label="Partnership Log Channel", value="partnership_log_channel", description="Where partnership activity is logged"),
-            discord.SelectOption(label="Discord Checks Toggle", value="discord_checks_enabled", description="Toggle the automated Discord check loop"),
-            discord.SelectOption(label="Leave Feedback Toggle", value="feedback_enabled", description="Toggle leave feedback DMs"),
-            discord.SelectOption(label="Leave Feedback Questions", value="feedback_questions", description="Edit the leave feedback questions"),
-            discord.SelectOption(label="Partnership Permissions", value="partnership_allowed_roles", description="Who can use /partnership"),
-            discord.SelectOption(label="Embed Creation Permissions", value="embed_allowed_roles", description="Who can use /embed create"),
-            discord.SelectOption(label="Retire/Reinstate/Demote Permissions", value="retire_allowed_roles", description="Who can use /retire, /reinstate, and /demote"),
+            discord.SelectOption(label="Channels", value="channels", description="Infraction, promotion, log, and deploy channels"),
+            discord.SelectOption(label="Roles & Ranks", value="roles", description="Staff roles, retire permissions, rank mapping"),
+            discord.SelectOption(label="Permission Checks", value="permissions", description="Who can use each restricted command"),
+            discord.SelectOption(label="General", value="general", description="Leave feedback and Discord check toggles"),
+        ],
+    )
+    async def select_category(self, interaction: discord.Interaction, select: discord.ui.Select):
+        choice = select.values[0]
+        if choice == "channels":
+            view = ChannelsMenuView(self.guild, self.author)
+        elif choice == "roles":
+            view = RolesMenuView(self.guild, self.author)
+        elif choice == "permissions":
+            view = PermissionConfigMenuView(self.guild, self.author)
+        else:
+            view = GeneralMenuView(self.guild, self.author)
+        await render(interaction.response, view)
+
+
+class ChannelsMenuView(BaseSettingsView):
+    def get_embed(self) -> discord.Embed:
+        settings = get_guild_settings(self.guild.id)
+        lines = [f"> **{label}:** {_display_channel(self.guild, settings.get(key))}" for key, label in CHANNEL_SETTINGS.items()]
+        embed = discord.Embed(
+            title="Configure: Channels",
+            description="Select a channel setting to configure.\n\n" + "\n".join(lines),
+            color=BLANK_COLOR,
+        )
+        brand_footer(embed)
+        return embed
+
+    @discord.ui.select(
+        placeholder="Select a channel to configure...",
+        options=[discord.SelectOption(label=label, value=key) for key, label in CHANNEL_SETTINGS.items()],
+    )
+    async def select_channel(self, interaction: discord.Interaction, select: discord.ui.Select):
+        key = select.values[0]
+        view = ChannelConfigView(self.guild, self.author, key, CHANNEL_SETTINGS[key], parent=self)
+        embed = discord.Embed(title=f"Configure: {CHANNEL_SETTINGS[key]}", description="Select the channel below.", color=BLANK_COLOR)
+        brand_footer(embed)
+        await interaction.response.edit_message(embed=embed, view=view)
+
+    @discord.ui.button(label="Back to Settings", style=discord.ButtonStyle.secondary, row=2)
+    async def back_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await render(interaction.response, DashboardView(self.guild, self.author))
+
+
+class RolesMenuView(BaseSettingsView):
+    def get_embed(self) -> discord.Embed:
+        settings = get_guild_settings(self.guild.id)
+        lines = [f"> **{label}:** {_display_role_list(self.guild, settings.get(key, []))}" for key, label in ROLE_LIST_SETTINGS.items()]
+        lines.extend(f"> **{label}:** {_display_role(self.guild, settings.get(key))}" for key, label in SINGLE_ROLE_SETTINGS.items())
+        embed = discord.Embed(
+            title="Configure: Roles & Ranks",
+            description="Select a setting to configure.\n\n" + "\n".join(lines),
+            color=BLANK_COLOR,
+        )
+        brand_footer(embed)
+        return embed
+
+    @discord.ui.select(
+        placeholder="Select a setting to configure...",
+        options=[
+            *[discord.SelectOption(label=label, value=f"list::{key}") for key, label in ROLE_LIST_SETTINGS.items()],
+            *[discord.SelectOption(label=label, value=f"single::{key}") for key, label in SINGLE_ROLE_SETTINGS.items()],
             discord.SelectOption(label="Rank Role Mapping", value="rank_roles", description="Map ranks to Discord roles"),
-            discord.SelectOption(label="Permission Checks", value="permission_checks", description="Configure role/user-based command permissions"),
         ],
     )
     async def select_setting(self, interaction: discord.Interaction, select: discord.ui.Select):
         choice = select.values[0]
+        if choice == "rank_roles":
+            view = RankRolesMenuView(self.guild, self.author)
+            await render(interaction.response, view)
+            return
 
-        if choice in ("staff_roles", "partnership_allowed_roles", "embed_allowed_roles", "retire_allowed_roles"):
-            labels = {
-                "staff_roles": "Staff Roles",
-                "partnership_allowed_roles": "Partnership Permissions",
-                "embed_allowed_roles": "Embed Creation Permissions",
-                "retire_allowed_roles": "Retire/Reinstate/Demote Permissions",
-            }
+        kind, key = choice.split("::", 1)
+        if kind == "list":
+            label = ROLE_LIST_SETTINGS[key]
+            view = RoleConfigView(self.guild, self.author, key, label, parent=self)
             descs = {
                 "staff_roles": "Select all roles considered **staff**. These are removed when a user is retired.",
-                "partnership_allowed_roles": "Select the roles allowed to use the **/partnership** command.",
-                "embed_allowed_roles": "Select the roles allowed to use the **/embed create** command.",
                 "retire_allowed_roles": "Select the roles allowed to use **/retire**, **/reinstate**, and **/demote**.",
             }
-            view = RoleConfigView(self.guild, self.author, choice, labels[choice])
-            embed = discord.Embed(title=f"Configure: {labels[choice]}", description=descs[choice], color=BLANK_COLOR)
-            brand_footer(embed)
-            await interaction.response.edit_message(embed=embed, view=view)
+            embed = discord.Embed(title=f"Configure: {label}", description=descs.get(key, "Select the roles below."), color=BLANK_COLOR)
+        else:
+            label = SINGLE_ROLE_SETTINGS[key]
+            view = SingleRoleConfigView(self.guild, self.author, key, label, parent=self)
+            embed = discord.Embed(title=f"Configure: {label}", description="Select the role below.", color=BLANK_COLOR)
+        brand_footer(embed)
+        await interaction.response.edit_message(embed=embed, view=view)
 
-        elif choice in ("retirement_log_channel", "hostage_review_channel", "staff_feedback_channel", "partnership_log_channel"):
-            labels = {
-                "retirement_log_channel": "Retirement Log Channel",
-                "hostage_review_channel": "Hostage Review Channel",
-                "staff_feedback_channel": "Staff Feedback Channel",
-                "partnership_log_channel": "Partnership Log Channel",
-            }
-            view = ChannelConfigView(self.guild, self.author, choice, labels[choice])
-            embed = discord.Embed(title=f"Configure: {labels[choice]}", description="Select the channel below.", color=BLANK_COLOR)
-            brand_footer(embed)
-            await interaction.response.edit_message(embed=embed, view=view)
+    @discord.ui.button(label="Back to Settings", style=discord.ButtonStyle.secondary, row=2)
+    async def back_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await render(interaction.response, DashboardView(self.guild, self.author))
 
-        elif choice in ("feedback_enabled", "discord_checks_enabled"):
+
+class GeneralMenuView(BaseSettingsView):
+    def get_embed(self) -> discord.Embed:
+        settings = get_guild_settings(self.guild.id)
+        discord_checks_on = f"{CHECK} Enabled" if settings.get("discord_checks_enabled", True) else f"{CROSS} Disabled"
+        fb_on = f"{CHECK} Enabled" if settings.get("feedback_enabled") else f"{CROSS} Disabled"
+        questions = settings.get("feedback_questions", [])
+        q_text = "\n".join(f"> `{i + 1}.` {q}" for i, q in enumerate(questions)) or "> None"
+        embed = discord.Embed(
+            title="Configure: General",
+            description=(
+                f"> **Discord Checks:** {discord_checks_on}\n"
+                f"> **Leave Feedback:** {fb_on}\n"
+                f"> **Questions:**\n{q_text}"
+            ),
+            color=BLANK_COLOR,
+        )
+        brand_footer(embed)
+        return embed
+
+    @discord.ui.select(
+        placeholder="Choose a setting to configure...",
+        options=[
+            discord.SelectOption(label="Discord Checks Toggle", value="discord_checks_enabled", description="Toggle the automated Discord check loop"),
+            discord.SelectOption(label="Leave Feedback Toggle", value="feedback_enabled", description="Toggle leave feedback DMs"),
+            discord.SelectOption(label="Leave Feedback Questions", value="feedback_questions", description="Edit the leave feedback questions"),
+        ],
+    )
+    async def select_setting(self, interaction: discord.Interaction, select: discord.ui.Select):
+        choice = select.values[0]
+        if choice in ("feedback_enabled", "discord_checks_enabled"):
             settings = get_guild_settings(self.guild.id)
-            toggle_key = choice
-            current = settings.get(toggle_key, False if toggle_key == "feedback_enabled" else True)
-            view = ToggleView(self.guild, self.author, toggle_key)
+            current = settings.get(choice, False if choice == "feedback_enabled" else True)
+            view = ToggleView(self.guild, self.author, choice, parent=self)
             status = f"{CHECK} Enabled" if current else f"{CROSS} Disabled"
-            title = "Configure: Leave Feedback" if toggle_key == "feedback_enabled" else "Configure: Discord Checks"
+            title = "Configure: Leave Feedback" if choice == "feedback_enabled" else "Configure: Discord Checks"
             description = (
                 f"Currently: **{status}**\n\nWhen enabled, users who leave the server will be DMed feedback questions."
-                if toggle_key == "feedback_enabled"
+                if choice == "feedback_enabled"
                 else f"Currently: **{status}**\n\nWhen enabled, the automated Discord check loop will continue running for this server."
             )
-            embed = discord.Embed(
-                title=title,
-                description=description,
-                color=BLANK_COLOR,
-            )
+            embed = discord.Embed(title=title, description=description, color=BLANK_COLOR)
             brand_footer(embed)
             await interaction.response.edit_message(embed=embed, view=view)
-
-        elif choice == "feedback_questions":
+        else:
             settings = get_guild_settings(self.guild.id)
             questions = settings.get("feedback_questions", [])
             q_text = "\n".join(f"`{i + 1}.` {q}" for i, q in enumerate(questions)) or "None"
-            view = QuestionsView(self.guild, self.author)
+            view = QuestionsView(self.guild, self.author, parent=self)
             embed = discord.Embed(
                 title="Configure: Leave Feedback Questions",
                 description=f"Current questions:\n{q_text}\n\nClick **Edit** to modify (one question per line).",
@@ -464,26 +545,12 @@ class DashboardView(discord.ui.View):
             brand_footer(embed)
             await interaction.response.edit_message(embed=embed, view=view)
 
-        elif choice == "rank_roles":
-            view = RankRolesMenuView(self.guild, self.author)
-            await interaction.response.edit_message(embed=view.get_embed(), view=view)
-        elif choice == "permission_checks":
-            view = PermissionConfigMenuView(self.guild, self.author)
-            await interaction.response.edit_message(embed=view.get_embed(), view=view)
+    @discord.ui.button(label="Back to Settings", style=discord.ButtonStyle.secondary, row=2)
+    async def back_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await render(interaction.response, DashboardView(self.guild, self.author))
 
 
-class PermissionConfigMenuView(discord.ui.View):
-    def __init__(self, guild, author):
-        super().__init__(timeout=300)
-        self.guild = guild
-        self.author = author
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.author.id:
-            await interaction.response.send_message("You cannot use this.", ephemeral=True)
-            return False
-        return True
-
+class PermissionConfigMenuView(BaseSettingsView):
     def get_embed(self):
         settings = get_guild_settings(self.guild.id)
         role_lines = []
@@ -533,15 +600,12 @@ class PermissionConfigMenuView(discord.ui.View):
 
     @discord.ui.button(label="Back to Settings", style=discord.ButtonStyle.secondary, row=2)
     async def back_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        view = DashboardView(self.guild, self.author)
-        await edit_settings_dashboard(interaction.response, self.guild, view)
+        await render(interaction.response, DashboardView(self.guild, self.author))
 
 
-class PermissionRoleConfigView(discord.ui.View):
+class PermissionRoleConfigView(BaseSettingsView):
     def __init__(self, guild, author, permission_key, label):
-        super().__init__(timeout=120)
-        self.guild = guild
-        self.author = author
+        super().__init__(guild, author, timeout=120)
         self.permission_key = permission_key
         self.label = label
         self.selected_roles = list(get_permission_role_ids(guild.id, permission_key))
@@ -553,11 +617,14 @@ class PermissionRoleConfigView(discord.ui.View):
                 child.default_values = current_roles
                 break
 
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.author.id:
-            await interaction.response.send_message("You cannot use this.", ephemeral=True)
-            return False
-        return True
+    def get_embed(self) -> discord.Embed:
+        embed = discord.Embed(
+            title=f"Configure Roles: {self.label}",
+            description="Select the roles that should satisfy this permission check.",
+            color=BLANK_COLOR,
+        )
+        brand_footer(embed)
+        return embed
 
     @discord.ui.select(cls=discord.ui.RoleSelect, placeholder="Select roles...", min_values=0, max_values=25)
     async def role_select(self, interaction: discord.Interaction, select: discord.ui.RoleSelect):
@@ -568,12 +635,12 @@ class PermissionRoleConfigView(discord.ui.View):
     async def save_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         update_permission_role_setting(self.guild.id, self.permission_key, self.selected_roles)
         view = PermissionConfigMenuView(self.guild, self.author)
-        await interaction.response.edit_message(embed=view.get_embed(), view=view)
+        await render(interaction.response, view)
 
     @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary, row=2)
     async def back_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         view = PermissionConfigMenuView(self.guild, self.author)
-        await interaction.response.edit_message(embed=view.get_embed(), view=view)
+        await render(interaction.response, view)
 
 
 class PermissionUsersModal(discord.ui.Modal):
@@ -612,19 +679,11 @@ class PermissionUsersModal(discord.ui.Modal):
         await self.original_message.edit(embed=view.get_embed(), view=view)
 
 
-class PermissionUsersView(discord.ui.View):
+class PermissionUsersView(BaseSettingsView):
     def __init__(self, guild, author, permission_key, label):
-        super().__init__(timeout=120)
-        self.guild = guild
-        self.author = author
+        super().__init__(guild, author, timeout=120)
         self.permission_key = permission_key
         self.label = label
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.author.id:
-            await interaction.response.send_message("You cannot use this.", ephemeral=True)
-            return False
-        return True
 
     def get_embed(self):
         current_users = get_permission_user_ids(self.guild.id, self.permission_key)
@@ -645,16 +704,15 @@ class PermissionUsersView(discord.ui.View):
     @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary)
     async def back_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         view = PermissionConfigMenuView(self.guild, self.author)
-        await interaction.response.edit_message(embed=view.get_embed(), view=view)
+        await render(interaction.response, view)
 
 
-class RoleConfigView(discord.ui.View):
-    def __init__(self, guild, author, setting_key, label):
-        super().__init__(timeout=120)
-        self.guild = guild
-        self.author = author
+class RoleConfigView(BaseSettingsView):
+    def __init__(self, guild, author, setting_key, label, parent: BaseSettingsView | None = None):
+        super().__init__(guild, author, timeout=120)
         self.setting_key = setting_key
         self.label = label
+        self.parent = parent
         settings = get_guild_settings(guild.id)
         self.selected_roles = list(settings.get(setting_key, []))
 
@@ -665,11 +723,13 @@ class RoleConfigView(discord.ui.View):
                 child.default_values = current_roles
                 break
 
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.author.id:
-            await interaction.response.send_message("You cannot use this.", ephemeral=True)
-            return False
-        return True
+    def get_embed(self) -> discord.Embed:
+        embed = discord.Embed(title=f"Configure: {self.label}", description="Select the roles below.", color=BLANK_COLOR)
+        brand_footer(embed)
+        return embed
+
+    def _parent_view(self) -> BaseSettingsView:
+        return self.parent or RolesMenuView(self.guild, self.author)
 
     @discord.ui.select(cls=discord.ui.RoleSelect, placeholder="Select roles...", min_values=1, max_values=25)
     async def role_select(self, interaction: discord.Interaction, select: discord.ui.RoleSelect):
@@ -682,29 +742,69 @@ class RoleConfigView(discord.ui.View):
             await interaction.response.send_message("Select at least one role first.", ephemeral=True)
             return
         update_guild_setting(self.guild.id, self.setting_key, self.selected_roles)
-        view = DashboardView(self.guild, self.author)
-        await edit_settings_dashboard(interaction.response, self.guild, view)
+        await render(interaction.response, self._parent_view())
 
     @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary, row=2)
     async def back_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        view = DashboardView(self.guild, self.author)
-        await edit_settings_dashboard(interaction.response, self.guild, view)
+        await render(interaction.response, self._parent_view())
 
 
-class ChannelConfigView(discord.ui.View):
-    def __init__(self, guild, author, setting_key, label):
-        super().__init__(timeout=120)
-        self.guild = guild
-        self.author = author
+class SingleRoleConfigView(BaseSettingsView):
+    def __init__(self, guild, author, setting_key, label, parent: BaseSettingsView | None = None):
+        super().__init__(guild, author, timeout=120)
         self.setting_key = setting_key
         self.label = label
+        self.parent = parent
+        settings = get_guild_settings(guild.id)
+        self.selected_role = settings.get(setting_key)
+
+        current_role = guild.get_role(self.selected_role) if self.selected_role else None
+        for child in self.children:
+            if isinstance(child, discord.ui.RoleSelect):
+                child.default_values = [current_role] if current_role is not None else []
+                break
+
+    def get_embed(self) -> discord.Embed:
+        embed = discord.Embed(title=f"Configure: {self.label}", description="Select the role below.", color=BLANK_COLOR)
+        brand_footer(embed)
+        return embed
+
+    def _parent_view(self) -> BaseSettingsView:
+        return self.parent or RolesMenuView(self.guild, self.author)
+
+    @discord.ui.select(cls=discord.ui.RoleSelect, placeholder="Select a role...", min_values=1, max_values=1)
+    async def role_select(self, interaction: discord.Interaction, select: discord.ui.RoleSelect):
+        self.selected_role = select.values[0].id
+        await interaction.response.defer()
+
+    @discord.ui.button(label="Save", style=discord.ButtonStyle.green, row=2)
+    async def save_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if self.selected_role is None:
+            await interaction.response.send_message("Select a role first.", ephemeral=True)
+            return
+        update_guild_setting(self.guild.id, self.setting_key, self.selected_role)
+        await render(interaction.response, self._parent_view())
+
+    @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary, row=2)
+    async def back_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await render(interaction.response, self._parent_view())
+
+
+class ChannelConfigView(BaseSettingsView):
+    def __init__(self, guild, author, setting_key, label, parent: BaseSettingsView | None = None):
+        super().__init__(guild, author, timeout=120)
+        self.setting_key = setting_key
+        self.label = label
+        self.parent = parent
         self.selected_channel = None
 
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.author.id:
-            await interaction.response.send_message("You cannot use this.", ephemeral=True)
-            return False
-        return True
+    def get_embed(self) -> discord.Embed:
+        embed = discord.Embed(title=f"Configure: {self.label}", description="Select the channel below.", color=BLANK_COLOR)
+        brand_footer(embed)
+        return embed
+
+    def _parent_view(self) -> BaseSettingsView:
+        return self.parent or ChannelsMenuView(self.guild, self.author)
 
     @discord.ui.select(cls=discord.ui.ChannelSelect, placeholder="Select a channel...", channel_types=[discord.ChannelType.text])
     async def channel_select(self, interaction: discord.Interaction, select: discord.ui.ChannelSelect):
@@ -717,63 +817,43 @@ class ChannelConfigView(discord.ui.View):
             await interaction.response.send_message("Select a channel first.", ephemeral=True)
             return
         update_guild_setting(self.guild.id, self.setting_key, self.selected_channel)
-        sticky_sync_error = None
-        if self.setting_key == "hostage_review_channel":
-            channel = interaction.client.get_channel(int(self.selected_channel))
-            if channel is not None:
-                try:
-                    from cogs.hits import ensure_hostage_sticky_message
-
-                    await ensure_hostage_sticky_message(channel)
-                except (discord.Forbidden, discord.HTTPException) as exc:
-                    sticky_sync_error = str(exc)
-        view = DashboardView(self.guild, self.author)
-        await edit_settings_dashboard(interaction.response, self.guild, view)
-        if sticky_sync_error:
-            await interaction.followup.send(
-                embed=error_embed(
-                    "Sticky Message Not Sent",
-                    "The hostage review channel was saved, but I could not send the initial sticky embed there."
-                    f"\n```{sticky_sync_error[:1500]}```",
-                ),
-                ephemeral=True,
-            )
+        await render(interaction.response, self._parent_view())
 
     @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary, row=2)
     async def back_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        view = DashboardView(self.guild, self.author)
-        await edit_settings_dashboard(interaction.response, self.guild, view)
+        await render(interaction.response, self._parent_view())
 
 
-class ToggleView(discord.ui.View):
-    def __init__(self, guild, author, setting_key):
-        super().__init__(timeout=120)
-        self.guild = guild
-        self.author = author
+class ToggleView(BaseSettingsView):
+    def __init__(self, guild, author, setting_key, parent: BaseSettingsView | None = None):
+        super().__init__(guild, author, timeout=120)
         self.setting_key = setting_key
+        self.parent = parent
 
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.author.id:
-            await interaction.response.send_message("You cannot use this.", ephemeral=True)
-            return False
-        return True
+    def get_embed(self) -> discord.Embed:
+        settings = get_guild_settings(self.guild.id)
+        current = settings.get(self.setting_key, False if self.setting_key == "feedback_enabled" else True)
+        status = f"{CHECK} Enabled" if current else f"{CROSS} Disabled"
+        embed = discord.Embed(title="Configure Toggle", description=f"Currently: **{status}**", color=BLANK_COLOR)
+        brand_footer(embed)
+        return embed
+
+    def _parent_view(self) -> BaseSettingsView:
+        return self.parent or GeneralMenuView(self.guild, self.author)
 
     @discord.ui.button(label="Enable", style=discord.ButtonStyle.green)
     async def enable_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         update_guild_setting(self.guild.id, self.setting_key, True)
-        view = DashboardView(self.guild, self.author)
-        await edit_settings_dashboard(interaction.response, self.guild, view)
+        await render(interaction.response, self._parent_view())
 
     @discord.ui.button(label="Disable", style=discord.ButtonStyle.danger)
     async def disable_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         update_guild_setting(self.guild.id, self.setting_key, False)
-        view = DashboardView(self.guild, self.author)
-        await edit_settings_dashboard(interaction.response, self.guild, view)
+        await render(interaction.response, self._parent_view())
 
     @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary)
     async def back_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        view = DashboardView(self.guild, self.author)
-        await edit_settings_dashboard(interaction.response, self.guild, view)
+        await render(interaction.response, self._parent_view())
 
 
 class QuestionsModal(discord.ui.Modal, title="Edit Feedback Questions"):
@@ -785,11 +865,12 @@ class QuestionsModal(discord.ui.Modal, title="Edit Feedback Questions"):
         max_length=1000,
     )
 
-    def __init__(self, guild, author, current_questions, original_message):
+    def __init__(self, guild, author, current_questions, original_message, parent: BaseSettingsView | None = None):
         super().__init__()
         self.guild = guild
         self.author = author
         self.original_message = original_message
+        self.parent = parent
         if current_questions:
             self.questions_input.default = "\n".join(current_questions)
 
@@ -797,47 +878,43 @@ class QuestionsModal(discord.ui.Modal, title="Edit Feedback Questions"):
         questions = [q.strip() for q in self.questions_input.value.split("\n") if q.strip()]
         update_guild_setting(self.guild.id, "feedback_questions", questions)
         await interaction.response.defer()
-        view = DashboardView(self.guild, self.author)
-        await refresh_settings_dashboard(self.original_message, self.guild, view)
+        view = self.parent or GeneralMenuView(self.guild, self.author)
+        await self.original_message.edit(embed=view.get_embed(), view=view)
 
 
-class QuestionsView(discord.ui.View):
-    def __init__(self, guild, author):
-        super().__init__(timeout=120)
-        self.guild = guild
-        self.author = author
+class QuestionsView(BaseSettingsView):
+    def __init__(self, guild, author, parent: BaseSettingsView | None = None):
+        super().__init__(guild, author, timeout=120)
+        self.parent = parent
 
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.author.id:
-            await interaction.response.send_message("You cannot use this.", ephemeral=True)
-            return False
-        return True
+    def get_embed(self) -> discord.Embed:
+        settings = get_guild_settings(self.guild.id)
+        questions = settings.get("feedback_questions", [])
+        q_text = "\n".join(f"`{i + 1}.` {q}" for i, q in enumerate(questions)) or "None"
+        embed = discord.Embed(
+            title="Configure: Leave Feedback Questions",
+            description=f"Current questions:\n{q_text}\n\nClick **Edit** to modify (one question per line).",
+            color=BLANK_COLOR,
+        )
+        brand_footer(embed)
+        return embed
+
+    def _parent_view(self) -> BaseSettingsView:
+        return self.parent or GeneralMenuView(self.guild, self.author)
 
     @discord.ui.button(label="Edit Questions", style=discord.ButtonStyle.primary)
     async def edit_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         settings = get_guild_settings(self.guild.id)
         questions = settings.get("feedback_questions", [])
-        modal = QuestionsModal(self.guild, self.author, questions, interaction.message)
+        modal = QuestionsModal(self.guild, self.author, questions, interaction.message, parent=self._parent_view())
         await interaction.response.send_modal(modal)
 
     @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary)
     async def back_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        view = DashboardView(self.guild, self.author)
-        await edit_settings_dashboard(interaction.response, self.guild, view)
+        await render(interaction.response, self._parent_view())
 
 
-class RankRolesMenuView(discord.ui.View):
-    def __init__(self, guild, author):
-        super().__init__(timeout=300)
-        self.guild = guild
-        self.author = author
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.author.id:
-            await interaction.response.send_message("You cannot use this.", ephemeral=True)
-            return False
-        return True
-
+class RankRolesMenuView(BaseSettingsView):
     def get_embed(self):
         settings = get_guild_settings(self.guild.id)
         rank_roles = settings.get("rank_roles", {})
@@ -868,17 +945,14 @@ class RankRolesMenuView(discord.ui.View):
         brand_footer(embed)
         await interaction.response.edit_message(embed=embed, view=view)
 
-    @discord.ui.button(label="Back to Settings", style=discord.ButtonStyle.secondary, row=2)
+    @discord.ui.button(label="Back to Roles & Ranks", style=discord.ButtonStyle.secondary, row=2)
     async def back_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        view = DashboardView(self.guild, self.author)
-        await edit_settings_dashboard(interaction.response, self.guild, view)
+        await render(interaction.response, RolesMenuView(self.guild, self.author))
 
 
-class SingleRankRoleView(discord.ui.View):
+class SingleRankRoleView(BaseSettingsView):
     def __init__(self, guild, author, rank_name):
-        super().__init__(timeout=120)
-        self.guild = guild
-        self.author = author
+        super().__init__(guild, author, timeout=120)
         self.rank_name = rank_name
         settings = get_guild_settings(guild.id)
         rank_roles = settings.get("rank_roles", {})
@@ -890,11 +964,10 @@ class SingleRankRoleView(discord.ui.View):
                 child.default_values = [current_role] if current_role is not None else []
                 break
 
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.author.id:
-            await interaction.response.send_message("You cannot use this.", ephemeral=True)
-            return False
-        return True
+    def get_embed(self) -> discord.Embed:
+        embed = discord.Embed(title=f"Set Role for: {self.rank_name}", description="Select the Discord role that corresponds to this rank.", color=BLANK_COLOR)
+        brand_footer(embed)
+        return embed
 
     @discord.ui.select(cls=discord.ui.RoleSelect, placeholder="Select the role for this rank...", min_values=1, max_values=1)
     async def role_select(self, interaction: discord.Interaction, select: discord.ui.RoleSelect):
@@ -907,19 +980,16 @@ class SingleRankRoleView(discord.ui.View):
             await interaction.response.send_message("Select a role first.", ephemeral=True)
             return
         update_rank_role(self.guild.id, self.rank_name, self.selected_role)
-        view = RankRolesMenuView(self.guild, self.author)
-        await interaction.response.edit_message(embed=view.get_embed(), view=view)
+        await render(interaction.response, RankRolesMenuView(self.guild, self.author))
 
     @discord.ui.button(label="Clear", style=discord.ButtonStyle.danger, row=2)
     async def clear_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         update_rank_role(self.guild.id, self.rank_name, None)
-        view = RankRolesMenuView(self.guild, self.author)
-        await interaction.response.edit_message(embed=view.get_embed(), view=view)
+        await render(interaction.response, RankRolesMenuView(self.guild, self.author))
 
     @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary, row=2)
     async def back_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        view = RankRolesMenuView(self.guild, self.author)
-        await interaction.response.edit_message(embed=view.get_embed(), view=view)
+        await render(interaction.response, RankRolesMenuView(self.guild, self.author))
 
 
 class Settings(commands.Cog):
@@ -936,32 +1006,26 @@ class Settings(commands.Cog):
         embed = discord.Embed(
             title="Server Setup",
             description=(
-                "Welcome to the setup wizard! Use the dropdown below to configure each setting.\n\n"
+                "Welcome to the setup wizard! Use the dropdown below to configure each setting, "
+                "organized by category.\n\n"
                 "You should configure the following for all features to work:\n"
-                "> `1.` **Staff Roles** — roles removed on retirement\n"
-                "> `2.` **Retirement Log Channel** — where retirement/reinstatement logs go\n"
-                "> `3.` **Staff Feedback Channel** — where staff feedback is posted\n"
-                "> `4.` **Partnership Log Channel** - where partnership activity is logged\n"
-                "> `5.` **Discord Checks** — toggle the automated Discord check loop\n"
-                "> `6.` **Leave Feedback** — toggle & questions for leave DMs\n"
-                "> `7.` **Partnership Permissions** — who can use /partnership\n"
-                "> `8.` **Embed Creation Permissions** — who can use /embed create\n"
-                "> `9.` **Retire/Reinstate/Demote Permissions** — who can use /retire, /reinstate, and /demote\n"
-                "> `10.` **Rank Roles** — map rank names to Discord roles\n"
-                "> `11.` **Permission Checks** — replace hardcoded command access rules\n"
+                "> `1.` **Channels** — infraction, IA infraction, promotion, IA promotion, deploy, and retirement log channels\n"
+                "> `2.` **Roles & Ranks** — staff roles, retire/reinstate/demote permissions, deploy ping role, rank role mapping\n"
+                "> `3.` **Permission Checks** — who can use each restricted command\n"
+                "> `4.` **General** — leave feedback and Discord check toggles\n"
             ),
             color=BLANK_COLOR,
         )
-        embed.set_author(name="CSRP Utilities", icon_url=CSRP_ICON)
+        embed.set_author(name="LAPD Management", icon_url=LAPD_ICON)
         brand_footer(embed)
-        await ctx.send(embed=embed, view=view)
+        await ctx.send(embed=embed, view=view, allowed_mentions=SETTINGS_ALLOWED_MENTIONS)
 
     @commands.hybrid_command(name="settings", description="View and manage server settings.")
     @commands.has_permissions(manage_guild=True)
     @app_commands.default_permissions(manage_guild=True)
     async def settings_cmd(self, ctx: commands.Context):
         view = DashboardView(ctx.guild, ctx.author)
-        await send_settings_dashboard(ctx, ctx.guild, view)
+        await ctx.send(embed=view.get_embed(), view=view, allowed_mentions=SETTINGS_ALLOWED_MENTIONS)
 
 
 async def setup(bot):

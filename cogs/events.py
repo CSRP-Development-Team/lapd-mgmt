@@ -20,10 +20,10 @@ from config import (
     LATENCY_API_URL, MOD_CHANNEL_ID, MOD_ROLE_ID,
     afk_file,
     AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, S3_BUCKET_NAME, AWS_REGION,
-    BOT_ADMINISTRATION, STAFF_FEEDBACK_CHANNEL,
+    BOT_ADMINISTRATION,
 )
 from cogs.helpers import (
-    Colors, BLANK_COLOR, CSRP_ICON, CHECK, CROSS, PENDING,
+    Colors, BLANK_COLOR, LAPD_ICON, CHECK, CROSS, PENDING,
     success_embed, error_embed, info_embed, brand_footer, embed_description, user_tag,
     api_get, api_post, generalised_interaction_check_failure,
 )
@@ -160,7 +160,7 @@ class PendingBanView(discord.ui.View):
         if member:
             try:
                 dm = await member.create_dm()
-                await dm.send(f"**Case #{case}** — You have been banned from California State Roleplay.\nReason: A message you sent has been reported.")
+                await dm.send(f"**Case #{case}** — You have been banned from the Los Angeles Police Department.\nReason: A message you sent has been reported.")
             except discord.Forbidden:
                 pass
             await member.ban(reason="Reported message")
@@ -315,7 +315,7 @@ class LeaveFeedbackQuestionModal(discord.ui.Modal, title="Leave Feedback"):
                     color=BLANK_COLOR,
                     timestamp=utcnow(),
                 )
-                embed.set_author(name=self.guild_name, icon_url=CSRP_ICON)
+                embed.set_author(name=self.guild_name, icon_url=LAPD_ICON)
                 brand_footer(embed)
                 try:
                     await log_channel.send(embed=embed)
@@ -462,7 +462,7 @@ class Events(commands.Cog):
         if not self.discord_checks.is_running():
             self.discord_checks.start()
 
-        await self.bot.change_presence(activity=discord.Activity(type=discord.ActivityType.watching, name="CSRP | .gg/calf"))
+        await self.bot.change_presence(activity=discord.Activity(type=discord.ActivityType.watching, name="LAPD | .gg/calf"))
 
         channel = self.bot.get_channel(int(LOGGING_CHANNEL_ID))
         if channel:
@@ -472,7 +472,7 @@ class Events(commands.Cog):
                 color=BLANK_COLOR,
                 timestamp=utcnow(),
             )
-            embed.set_author(name="CSRP Utilities", icon_url=CSRP_ICON)
+            embed.set_author(name="LAPD Management", icon_url=LAPD_ICON)
             brand_footer(embed)
             await channel.send(embed=embed)
 
@@ -504,7 +504,7 @@ class Events(commands.Cog):
             timestamp=utcnow(),
         )
         embed.set_author(name=interaction.guild.name, icon_url=interaction.guild.icon.url if interaction.guild.icon else "")
-        embed.set_footer(text=f"User ID: {user.id} • Reported by {interaction.user.name}", icon_url=CSRP_ICON)
+        embed.set_footer(text=f"User ID: {user.id} • Reported by {interaction.user.name}", icon_url=LAPD_ICON)
 
         view = ReportActionsView(user, message, embed)
         report_msg = await mod_channel.send(content=f"<@&{MOD_ROLE_ID}>", embed=embed, view=view)
@@ -526,17 +526,19 @@ class Events(commands.Cog):
                 color=BLANK_COLOR,
                 timestamp=ctx.message.created_at,
             )
-            embed.set_author(name="CSRP Utilities", icon_url=CSRP_ICON)
-            embed.set_thumbnail(url=CSRP_ICON)
-            embed.set_footer(text=f"User ID: {ctx.author.id}", icon_url=CSRP_ICON)
+            embed.set_author(name="LAPD Management", icon_url=LAPD_ICON)
+            embed.set_thumbnail(url=LAPD_ICON)
+            embed.set_footer(text=f"User ID: {ctx.author.id}", icon_url=LAPD_ICON)
             await log_channel.send(embed=embed)
 
     @commands.Cog.listener()
     async def on_message(self, message):
         TICKET_CATEGORY_ID = 1176986720772833421
         if message.author.bot:
+            # DMs and threads have no category, so ask for the attribute rather than
+            # assuming a guild text channel.
             if (
-                message.channel.category_id == TICKET_CATEGORY_ID
+                getattr(message.channel, "category_id", None) == TICKET_CATEGORY_ID
                 and message.embeds
             ):
                 for embed in message.embeds:
@@ -562,15 +564,6 @@ class Events(commands.Cog):
             return
 
         ctx = await self.bot.get_context(message)
-
-        if message.channel.id == STAFF_FEEDBACK_CHANNEL:
-            is_feedback_cmd = ctx.valid and ctx.command and ctx.command.qualified_name == "staff_feedback"
-            if not is_feedback_cmd:
-                try:
-                    await message.delete()
-                except (discord.Forbidden, discord.NotFound, discord.HTTPException):
-                    pass
-                return
 
         invoked_afk_command = bool(ctx.valid and ctx.command and ctx.command.qualified_name == "afk")
 
@@ -641,7 +634,7 @@ class Events(commands.Cog):
             ),
             color=BLANK_COLOR,
         )
-        embed.set_author(name=guild.name, icon_url=guild.icon.url if guild.icon else CSRP_ICON)
+        embed.set_author(name=guild.name, icon_url=guild.icon.url if guild.icon else LAPD_ICON)
         brand_footer(embed)
 
         for i, q in enumerate(questions):
@@ -683,8 +676,8 @@ class Events(commands.Cog):
                     color=BLANK_COLOR,
                     timestamp=utcnow(),
                 )
-                alert_embed.set_author(name="California State Roleplay", icon_url=CSRP_ICON)
-                alert_embed.set_thumbnail(url=CSRP_ICON)
+                alert_embed.set_author(name="Los Angeles Police Department", icon_url=LAPD_ICON)
+                alert_embed.set_thumbnail(url=LAPD_ICON)
                 brand_footer(alert_embed)
                 await channel.send(embed=alert_embed)
 
@@ -755,7 +748,7 @@ class Events(commands.Cog):
                         description=f"Failed to PM. Response Code: `{status}`",
                         color=BLANK_COLOR,
                     )
-                embed.set_author(name="CSRP Utilities", icon_url=CSRP_ICON)
+                embed.set_author(name="LAPD Management", icon_url=LAPD_ICON)
                 brand_footer(embed)
                 await channel.send(embed=embed)
             except Exception as e:
@@ -764,7 +757,7 @@ class Events(commands.Cog):
                     description=f"Error sending PM command: `{e}`",
                     color=BLANK_COLOR,
                 )
-                embed.set_author(name="CSRP Utilities", icon_url=CSRP_ICON)
+                embed.set_author(name="LAPD Management", icon_url=LAPD_ICON)
                 brand_footer(embed)
                 await channel.send(embed=embed)
         else:
@@ -773,7 +766,7 @@ class Events(commands.Cog):
                 description="All players are in the Discord server.",
                 color=BLANK_COLOR,
             )
-            embed.set_author(name="CSRP Utilities", icon_url=CSRP_ICON)
+            embed.set_author(name="LAPD Management", icon_url=LAPD_ICON)
             brand_footer(embed)
             await channel.send(embed=embed)
 

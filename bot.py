@@ -1,8 +1,6 @@
-from bot_app import bot, run
-from dashboard_web import start_web_app
+from bot_app import run
 
-# CSRP Utilities
-# Copyright © 2026 California State Roleplay
+# LAPD Management
+# Copyright © 2026 Los Angeles Police Department
 
-start_web_app(bot)
 run()
